@@ -606,7 +606,7 @@ module.exports = function createReviewRouter({
   );
   router.post(
     "/paper",
-    paperUpload.single("paper"),
+    C.withRawBodyUpload(paperUpload.single("paper")),
     asyncRoute(async (req, res) => {
       owner(req);
       const c = await validatedContext(JSON.parse(req.body.context || "{}")),
@@ -655,7 +655,7 @@ module.exports = function createReviewRouter({
   );
   router.post(
     "/submissions",
-    pageUpload.array("pages", 30),
+    C.withRawBodyUpload(pageUpload.array("pages", 30)),
     asyncRoute(async (req, res) => {
       const c = await validatedContext(
           JSON.parse(req.body.context || "{}"),

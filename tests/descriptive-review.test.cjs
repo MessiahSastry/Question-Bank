@@ -537,3 +537,67 @@ test("Section Tools placement is immediately after OMR and carries selected cont
     /year: academicYear, classId: currentClassId, sectionId: currentSectionId/,
   );
 });
+
+test(
+  "multipart files survive Firebase raw-body parsing and keep the authenticated request",
+  { timeout: 5000 },
+  async (t) => {
+    const app = express();
+    app.use(async (req, res, next) => {
+      req.user = { uid: "teacher" };
+      if (req.url.startsWith("/cloud")) {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        req.rawBody = Buffer.concat(chunks);
+      }
+      next();
+    });
+    const upload = C.withRawBodyUpload(
+      multer({
+        storage: multer.memoryStorage(),
+        limits: { fileSize: 20 },
+      }).array("pages", 2),
+    );
+    for (const route of ["/ordinary", "/cloud"])
+      app.post(route, upload, (req, res) =>
+        res.json({
+          uid: req.user.uid,
+          context: req.body.context,
+          data: req.files.map((f) => f.buffer.toString("hex")),
+        }),
+      );
+    app.use((err, req, res, next) =>
+      res.status(400).json({ error: err.code || err.message }),
+    );
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    t.after(() => server.close());
+    for (const route of ["/ordinary", "/cloud"]) {
+      const f = new FormData();
+      f.append("context", "selected student");
+      f.append(
+        "pages",
+        new Blob([Buffer.from([255, 216, 255, 1])]),
+        "answer.jpg",
+      );
+      const r = await fetch(
+        "http://127.0.0.1:" + server.address().port + route,
+        { method: "POST", body: f },
+      );
+      assert.equal(r.status, 200);
+      assert.deepEqual(await r.json(), {
+        uid: "teacher",
+        context: "selected student",
+        data: ["ffd8ff01"],
+      });
+    }
+    const oversized = new FormData();
+    oversized.append("pages", new Blob([Buffer.alloc(21)]), "too-large.jpg");
+    const r = await fetch(
+      "http://127.0.0.1:" + server.address().port + "/cloud",
+      { method: "POST", body: oversized },
+    );
+    assert.equal(r.status, 400);
+    assert.equal((await r.json()).error, "LIMIT_FILE_SIZE");
+  },
+);

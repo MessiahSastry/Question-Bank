@@ -1,5 +1,6 @@
 "use strict";
 const crypto = require("node:crypto");
+const { PassThrough } = require("node:stream");
 const IN_CHARGE = "messiah.sastry@stpatricksschool.com";
 const GROUPS = {
   Nursery: "nursery-lkg-ukg",
@@ -305,6 +306,33 @@ function validateReport(raw, rubric, pageCount) {
     criteriaSource: rubric.source,
   };
 }
+// Firebase's HTTP framework consumes the incoming stream before Express sees it.
+// Replay only its original multipart buffer; preserve the authenticated request.
+function withRawBodyUpload(upload) {
+  return (req, res, next) => {
+    if (
+      !Buffer.isBuffer(req.rawBody) ||
+      !/^multipart\/form-data\b/i.test(req.headers["content-type"] || "")
+    )
+      return upload(req, res, next);
+    const replay = new PassThrough();
+    replay.headers = {
+      ...req.headers,
+      "content-length": String(req.rawBody.length),
+    };
+    delete replay.headers["transfer-encoding"];
+    replay.method = req.method;
+    replay.url = req.url;
+    upload(replay, res, (error) => {
+      if (error) return next(error);
+      req.body = replay.body;
+      if (replay.file) req.file = replay.file;
+      if (replay.files) req.files = replay.files;
+      next();
+    });
+    replay.end(req.rawBody);
+  };
+}
 module.exports = {
   IN_CHARGE,
   GROUPS,
@@ -321,4 +349,5 @@ module.exports = {
   checkFile,
   validateRubric,
   validateReport,
+  withRawBodyUpload,
 };
