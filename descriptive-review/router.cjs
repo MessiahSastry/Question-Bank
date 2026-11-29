@@ -224,9 +224,19 @@ module.exports = function createReviewRouter({
     const user = await admin.auth().getUser(worker.ownerUid);
     if (user.disabled || !C.isInCharge(user))
       C.fail("Academic In-charge account is unavailable.", 403);
-    worker.lastSeen = Date.now();
-    await write(worker);
-    return worker;
+    return transaction(worker.id, (latest) => {
+      if (
+        !latest ||
+        latest.kind !== "worker" ||
+        latest.revoked ||
+        latest.expiresAt < Date.now() ||
+        latest.ownerUid !== worker.ownerUid ||
+        latest.tokenHash !== digest(match[2])
+      )
+        C.fail("Review computer pairing has expired.", 401);
+      latest.lastSeen = Date.now();
+      return latest;
+    });
   }
   async function claimed(req, worker) {
     const r = await read(C.id(req.params.id));

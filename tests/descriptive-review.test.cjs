@@ -243,13 +243,22 @@ test("authenticated submission, owner controls, replacement history and complete
       owner: { uid: "owner", email: C.IN_CHARGE },
       fouziya: { uid: "fouziya", email: "fouziya@stpatricksschool.com" },
     };
+  let heldLookup = null;
   const admin = {
     auth: () => ({
       verifyIdToken: async (token) => {
         if (!accounts[token]) throw Error();
         return accounts[token];
       },
-      getUser: async (uid) => accounts[uid],
+      getUser: async (uid) => {
+        if (uid === "owner" && heldLookup) {
+          const hold = heldLookup;
+          heldLookup = null;
+          hold.entered();
+          await hold.release;
+        }
+        return accounts[uid];
+      },
     }),
     storage: () => ({
       bucket: () => ({
@@ -508,7 +517,25 @@ test("authenticated submission, owner controls, replacement history and complete
     (await call("/submissions", "owner")).value.submissions.length,
     3,
   );
+  let releaseLookup, enteredLookup;
+  const entered = new Promise((resolve) => {
+    enteredLookup = resolve;
+  });
+  heldLookup = {
+    entered: enteredLookup,
+    release: new Promise((resolve) => {
+      releaseLookup = resolve;
+    }),
+  };
+  const pollDuringRevocation = call("/worker/poll", credential, {});
+  await entered;
   assert.equal((await call("/workers/revoke", "owner", {})).status, 200);
+  releaseLookup();
+  assert.equal(
+    (await pollDuringRevocation).status,
+    401,
+    "A stale heartbeat cannot undo the in-charge’s revocation",
+  );
   assert.equal((await call("/worker/poll", credential, {})).status, 401);
   for (const bytes of objects.values())
     assert(
