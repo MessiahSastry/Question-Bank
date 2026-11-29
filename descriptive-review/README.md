@@ -22,13 +22,15 @@ The new HTML/JS is hosted with the existing GitHub Pages site. The authenticated
 
 `https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/descriptive-reviews`
 
-The GitHub workflow `firebase-functions-descriptive-review.yml` reuses the existing Firebase deployment identity and deploys only the `descriptive-review` codebase using its separate Firebase configuration. It does not deploy/delete Zoom functions, default functions, Hosting or Firebase client rules. The function uses application-default service credentials and a dedicated Secret Manager encryption key, created only once. Never delete or rotate `CAMPUS_DESCRIPTIVE_REVIEW_KEY` without migrating the encrypted records first.
+The GitHub workflow `firebase-functions-descriptive-review.yml` reuses the existing Firebase deployment identity and deploys only the `descriptive-review` codebase using its separate Firebase configuration. It does not deploy/delete Zoom functions, default functions, Hosting or Firebase client rules. The function uses application-default service credentials. Its encryption key is injected as a private runtime environment variable by the deployment workflow; no project API or IAM permissions are changed. The key is not included in GitHub or browser code.
 
 The old Render service was suspended when this feature was published, so it is not used by the page or review computer. The root Express router remains available as an optional alternative deployment. It does not require an OpenAI API key.
 
 A request to `/session` without a school bearer token must return **401**, which confirms the Firebase route is deployed. Signed-in school accounts are still required for every teacher or in-charge request.
 
 The bucket is `stpatricks-questionbank.firebasestorage.app`. Metadata is in `campusDescriptiveReviewsV1`; media uses `descriptive-review/v1/`. Records and media are AES-256-GCM encrypted with storage identity as authenticated data. Media never receives a public Firebase download token. Downloads go through the authenticated server, even if existing general Firebase client rules are permissive. Do not add broad public rules for this feature. Image uploads are limited to 28 MB per submission to fit the function request limit; each PDF is limited to 20 MB.
+
+By default the workflow derives a stable, purpose-specific key from the existing private Firebase deployment credential without copying that credential into the function. For long-term key rotation independence, a project owner can configure the GitHub Actions secret `CAMPUS_DESCRIPTIVE_REVIEW_KEY` (64 hexadecimal characters). Set it before first use, or preserve the exact current key when migrating. **Changing the deployment private key or the override without preserving the encryption key makes existing encrypted records unreadable.** The generated `.env.stpatricks-questionbank` file is private to deployment and is ignored by git; never print or commit it.
 
 Cloud hosting, storage and invocation charges follow the existing Firebase project’s billing. There is no paid OpenAI API-key fallback.
 

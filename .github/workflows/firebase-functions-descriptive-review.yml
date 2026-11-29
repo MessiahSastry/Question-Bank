@@ -21,22 +21,23 @@ jobs:
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STPATRICKS_QUESTIONBANK }}
-      - uses: google-github-actions/setup-gcloud@v2
       - name: Prepare the isolated service
         run: |
           cp descriptive-review/core.cjs descriptive-review-functions/core.cjs
           cp descriptive-review/router.cjs descriptive-review-functions/router.cjs
           npm --prefix descriptive-review-functions ci --ignore-scripts --no-audit --no-fund
           npm --prefix descriptive-review-functions run check
-      - name: Create the private review encryption key once
+      - name: Prepare private server environment without changing cloud permissions
+        env:
+          CAMPUS_REVIEW_KEY_OVERRIDE: ${{ secrets.CAMPUS_DESCRIPTIVE_REVIEW_KEY }}
         run: |
-          if ! gcloud secrets describe CAMPUS_DESCRIPTIVE_REVIEW_KEY --project stpatricks-questionbank --quiet >/dev/null 2>&1; then
-            node - <<'NODE'
+          node - <<'NODE'
           const fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path');
-          fs.writeFileSync(path.join(process.env.RUNNER_TEMP,'campus-review-encryption-key'),crypto.randomBytes(32).toString('hex'),{mode:0o600});
+          const credentials=JSON.parse(fs.readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'utf8'));
+          if(!credentials.private_key&&!process.env.CAMPUS_REVIEW_KEY_OVERRIDE)throw new Error('The existing deployment identity has no private key. Configure CAMPUS_DESCRIPTIVE_REVIEW_KEY separately.');
+          const key=process.env.CAMPUS_REVIEW_KEY_OVERRIDE||crypto.createHash('sha256').update('campus-connect-descriptive-review/v1\0').update(credentials.private_key).digest('hex');
+          if(!/^[a-f0-9]{64}$/i.test(key))throw new Error('CAMPUS_DESCRIPTIVE_REVIEW_KEY must contain 64 hexadecimal characters.');
+          fs.writeFileSync(path.join('descriptive-review-functions','.env.stpatricks-questionbank'),'CAMPUS_DESCRIPTIVE_REVIEW_KEY='+key+'\n',{mode:0o600});
           NODE
-            gcloud secrets create CAMPUS_DESCRIPTIVE_REVIEW_KEY --project stpatricks-questionbank --replication-policy=automatic --data-file="$RUNNER_TEMP/campus-review-encryption-key" --quiet
-            rm "$RUNNER_TEMP/campus-review-encryption-key"
-          fi
       - name: Deploy only the descriptive-review codebase
         run: npx --yes firebase-tools@latest deploy --config firebase.descriptive-review.json --only functions:descriptive-review --project stpatricks-questionbank --non-interactive
