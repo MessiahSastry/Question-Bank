@@ -1,0 +1,311 @@
+const { JSDOM } = require("jsdom"),
+  fs = require("node:fs"),
+  assert = require("node:assert/strict");
+const root = require("node:path").join(__dirname, "..");
+const paperContext = {
+  year: "2026-27",
+  classId: "c7",
+  className: "7th Class",
+  sectionId: "green",
+  sectionName: "Greenhouse",
+  examId: "SA1",
+  examName: "Summative Assessment 1",
+  subject: "English 1",
+  studentId: "s1",
+  studentName: "Student One",
+  roll: "1",
+};
+const report = {
+  questions: [
+    {
+      number: "1",
+      maxMarks: 4,
+      counted: true,
+      aiMarks: 3,
+      teacherMarks: 2,
+      pages: [1],
+      reason: "Three correct points.",
+      evidence: "The student identifies the concept.",
+    },
+  ],
+  maxTotal: 4,
+  aiSubtotal: 3,
+  aiTotal: 3,
+  teacherSubtotal: 2,
+  teacherTotal: 2,
+  provisional: false,
+  summary: "Student review. తెలుగు వ్యాఖ్య: ముఖ్యమైన అంశాలు ఉన్నాయి.",
+  strengths: ["Correct concept"],
+  improvements: ["Explain details"],
+  correctionReview: ["Check partial credit"],
+  paperReview: ["Clear question"],
+  criteriaSource: "AI-generated criteria",
+};
+const baseRecord = {
+  id: "script_1",
+  context: paperContext,
+  revision: 1,
+  ownerUid: "teacher",
+  submittedBy: "teacher@stpatricksschool.com",
+  pages: [{}],
+  status: "completed",
+  displayStatus: "completed",
+  submittedAt: 1795910000000,
+  updatedAt: 1795910000000,
+  reviewedAt: 1795910000000,
+  paperRevision: 1,
+  model: "test-model",
+  report,
+};
+async function wait(fn) {
+  for (let i = 0; i < 100; i++) {
+    if (fn()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw Error("UI condition timed out");
+}
+require("node:test")(
+  "teacher and in-charge interface: selections, images, queue and PDF handoff",
+  async (t) => {
+    for (const owner of [false, true]) {
+      const dom = new JSDOM(
+        fs.readFileSync(root + "/descriptive-review.html", "utf8"),
+        {
+          url: "https://messiahsastry.github.io/Question-Bank/descriptive-review.html?year=2026-27&classId=c7&sectionId=green",
+          runScripts: "outside-only",
+          pretendToBeVisual: true,
+        },
+      );
+      t.after(() => dom.window.close());
+      const w = dom.window,
+        $ = (id) => w.document.getElementById(id);
+      await new Promise((r) =>
+        w.document.addEventListener("DOMContentLoaded", r, { once: true }),
+      );
+      let rows = [structuredClone(baseRecord)],
+        sent = false,
+        pdfSaved = false,
+        objectId = 0,
+        confirm = true;
+      w.URL.createObjectURL = () => "blob:test-" + ++objectId;
+      w.URL.revokeObjectURL = () => {};
+      w.FormData = FormData;
+      w.Blob = Blob;
+      w.confirm = () => confirm;
+      w.prompt = () => null;
+      w.Image = class {
+        constructor() {
+          this.naturalWidth = 100;
+          this.naturalHeight = 200;
+          this.width = 100;
+          this.height = 200;
+        }
+        set src(v) {
+          queueMicrotask(() => this.onload?.());
+        }
+      };
+      w.HTMLCanvasElement.prototype.getContext = () => ({
+        drawImage() {},
+        translate() {},
+        rotate() {},
+      });
+      w.HTMLCanvasElement.prototype.toBlob = function (callback) {
+        callback(
+          new Blob([new Uint8Array([255, 216, 255, 1])], {
+            type: "image/jpeg",
+          }),
+        );
+      };
+      w.HTMLDialogElement.prototype.showModal = function () {
+        assert(!this.open, "Dialog was opened twice");
+        this.open = true;
+      };
+      w.HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+      };
+      w.firebase = {
+        initializeApp() {},
+        auth() {
+          return {
+            onAuthStateChanged(cb) {
+              queueMicrotask(() =>
+                cb({
+                  email: owner
+                    ? "messiah.sastry@stpatricksschool.com"
+                    : "teacher@stpatricksschool.com",
+                  getIdToken: async () => (owner ? "owner" : "teacher"),
+                }),
+              );
+            },
+          };
+        },
+      };
+      w.html2pdf = () => ({
+        set(options) {
+          assert(options.filename.endsWith(".pdf"));
+          return this;
+        },
+        from(el) {
+          assert(el.textContent.includes("AI total: 3 / 4"));
+          assert(el.textContent.includes("తెలుగు"));
+          return this;
+        },
+        async save() {
+          pdfSaved = true;
+        },
+      });
+      w.fetch = async (url, options = {}) => {
+        const u = new URL(url),
+          p = u.pathname.split("/descriptive-reviews")[1];
+        let value;
+        if (p === "/session")
+          value = {
+            inCharge: owner,
+            email: owner
+              ? "messiah.sastry@stpatricksschool.com"
+              : "teacher@stpatricksschool.com",
+            workerOnline: false,
+          };
+        else if (p === "/catalog")
+          value = {
+            classes: [{ id: "c7", name: "7th Class" }],
+            sections: u.searchParams.get("classId")
+              ? [{ id: "green", name: "Greenhouse" }]
+              : [],
+            exams: u.searchParams.get("sectionId")
+              ? [
+                  {
+                    id: "SA1",
+                    name: "Summative Assessment 1",
+                    subjects: ["English 1", "English 2"],
+                  },
+                ]
+              : [],
+            students: u.searchParams.get("sectionId")
+              ? [
+                  { id: "s1", name: "Student One", roll: "1" },
+                  { id: "s2", name: "Student Two", roll: "2" },
+                ]
+              : [],
+          };
+        else if (p === "/paper")
+          value = {
+            paper: {
+              id: "paper_1",
+              revision: 1,
+              name: "question-paper.pdf",
+              shared: false,
+            },
+          };
+        else if (p === "/submissions" && options.method === "POST") {
+          const c = JSON.parse(options.body.get("context"));
+          assert.equal(c.studentId, "s2");
+          assert.equal(options.body.getAll("pages").length, 2);
+          sent = true;
+          rows.push({
+            ...baseRecord,
+            id: "script_2",
+            context: {
+              ...paperContext,
+              studentId: "s2",
+              studentName: "Student Two",
+            },
+            status: "pending",
+            displayStatus: "pending",
+            report: null,
+          });
+          value = { ok: true, id: "script_2" };
+        } else if (p === "/submissions") value = { submissions: rows };
+        else if (p === "/submissions/script_2/review")
+          return Response.json(
+            { error: "Connect the review computer first." },
+            { status: 503 },
+          );
+        else throw Error("Unhandled UI request " + p);
+        return Response.json(value);
+      };
+      w.eval(fs.readFileSync(root + "/descriptive-review.js", "utf8"));
+      w.document.dispatchEvent(
+        new w.Event("DOMContentLoaded", { bubbles: true }),
+      );
+      await wait(
+        () =>
+          $("sectionId").value === "green" && $("examId").options.length === 2,
+      );
+      assert.equal($("inChargePanel").hidden, !owner);
+      assert.equal($("allClassesLabel").hidden, !owner);
+      assert($("galleryBtn").disabled);
+      function select(id, value) {
+        $(id).value = value;
+        $(id).dispatchEvent(new w.Event("change"));
+      }
+      select("examId", "SA1");
+      await wait(() => $("subject").options.length === 3);
+      select("subject", "English 1");
+      select("studentId", "s2");
+      await wait(() => !$("galleryBtn").disabled);
+      const file = new Blob(["png"], { type: "image/png" });
+      file.name = "answer.png";
+      Object.defineProperty($("gallery"), "files", {
+        configurable: true,
+        value: [file, file],
+      });
+      $("galleryBtn").click();
+      $("gallery").dispatchEvent(new w.Event("change"));
+      await wait(
+        () =>
+          w.document.querySelectorAll(".page").length === 2 &&
+          !$("submitBtn").disabled,
+      );
+      const first = w.document.querySelector(".page img").src;
+      w.document.querySelector("[data-page-action=down]").click();
+      assert.notEqual(w.document.querySelector(".page img").src, first);
+      w.document.querySelector('[data-page-action=up][data-index="1"]').click();
+      assert.equal(w.document.querySelector(".page img").src, first);
+      confirm = false;
+      select("subject", "English 2");
+      await wait(() => $("subject").value === "English 1");
+      assert.equal(w.document.querySelectorAll(".page").length, 2);
+      confirm = true;
+      w.document.querySelector("[data-page-action=rotate]").click();
+      await wait(() => !$("submitBtn").disabled);
+      $("submitBtn").click();
+      await wait(
+        () => sent && $("message").textContent.includes("sent for review"),
+      );
+      assert.equal(w.document.querySelectorAll(".page").length, 0);
+      assert.equal($("studentId").value, "");
+      assert.equal($("examId").value, "SA1");
+      assert.equal($("subject").value, "English 1");
+      w.document.querySelector("[data-action=report]").click();
+      assert($("reportDialog").open);
+      assert($("reportContent").textContent.includes("Teacher total: 2 / 4"));
+      $("downloadPdfBtn").click();
+      await wait(() => pdfSaved);
+      $("reportDialog").close();
+      $("combinedBtn").click();
+      assert(
+        $("reportContent").textContent.includes(
+          "Combined AI Descriptive Review",
+        ),
+      );
+      $("reportDialog").close();
+      if (owner) {
+        w.document.querySelector("[data-action=review]").click();
+        await wait(() =>
+          $("message").textContent.includes("Connect the review computer"),
+        );
+        assert(!rows.find((r) => r.id === "script_2").report);
+      } else
+        assert.equal(
+          w.document.querySelectorAll("[data-action=review]").length,
+          0,
+        );
+      console.log(
+        (owner ? "Academic In-charge" : "Teacher") +
+          ": saved class/section, roles, photo ordering, rotation, safe context cancellation, submission, PDF handoff and combined report passed",
+      );
+      dom.window.close();
+    }
+  },
+);

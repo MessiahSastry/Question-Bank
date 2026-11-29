@@ -53,9 +53,10 @@ const upload = multer({
 app.use(express.static(path.join(__dirname, "public")));
 
 // --- OPENAI CLIENT ---
-const openai = new OpenAI({
+// The Campus Connect review queue does not require a paid OpenAI API key.
+const openai = process.env.OPENAI_API_KEY ? new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
-});
+}) : null;
 
 // ========== 1. AI Text-Based Question Generation ==========
 app.post(`${API_VERSION}/generate`, async (req, res) => {
@@ -287,6 +288,15 @@ Instructions:
         res.status(500).json({ error: "An internal error occurred while building the exam paper." });
     }
 });
+
+// ========== DESCRIPTIVE PAPER SUBMISSIONS (school sign-in required) ==========
+// This module uses the Academic In-charge's paired local ChatGPT client.
+// It never uses OPENAI_API_KEY or falls back to paid API billing.
+app.use(`${API_VERSION}/descriptive-reviews`, require('./descriptive-review/router.cjs')({
+    express, multer, admin, db,
+    encryptionSecret: process.env.DESCRIPTIVE_REVIEW_ENCRYPTION_KEY || serviceAccount.private_key,
+    bucketName: 'stpatricks-questionbank.firebasestorage.app'
+}));
 
 // ========== ERROR HANDLING ==========
 

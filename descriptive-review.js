@@ -1,0 +1,866 @@
+/* Campus Connect: teacher submissions and Academic In-charge review queue. */
+(() => {
+  "use strict";
+  const API =
+    "https://question-bank-lqsu.onrender.com/api/v1/descriptive-reviews";
+  const $ = (id) => document.getElementById(id),
+    params = new URLSearchParams(location.search);
+  const S = {
+    user: null,
+    inCharge: false,
+    online: false,
+    exams: [],
+    pages: [],
+    submissions: [],
+    paper: null,
+    busy: false,
+    request: 0,
+    queueRequest: 0,
+    urls: [],
+    currentReport: null,
+  };
+  const statusNames = {
+    awaiting_paper: "Awaiting Question Paper",
+    pending: "Pending Review",
+    queued: "Queued for Review",
+    reviewing: "Reviewing",
+    needs_images: "Clearer Images Required",
+    completed: "Completed",
+    failed: "Review Interrupted",
+  };
+  const esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+  const ctx = () => ({
+    year: $("year").value.trim(),
+    classId: $("classId").value,
+    sectionId: $("sectionId").value,
+    examId: $("examId").value,
+    subject: $("subject").value,
+    studentId: $("studentId").value,
+  });
+  const identity = (c) =>
+    JSON.stringify([
+      c.year,
+      c.classId,
+      c.sectionId,
+      c.examId,
+      c.subject,
+      c.studentId,
+    ]);
+  const ready = () =>
+    ["year", "classId", "sectionId", "examId", "subject"].every(
+      (k) => ctx()[k],
+    );
+  const date = (n) =>
+    new Date(n).toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  function notify(message, type = "") {
+    const e = $("message");
+    e.textContent = message;
+    e.className = "notice " + type;
+    e.hidden = false;
+  }
+  async function request(path, { body, method = "GET", binary = false } = {}) {
+    if (!S.user) throw Error("Please sign in through Campus Connect.");
+    const headers = { Authorization: "Bearer " + (await S.user.getIdToken()) },
+      options = { method, headers, cache: "no-store" };
+    if (body instanceof FormData) options.body = body;
+    else if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(API + path, options);
+    } catch {
+      throw Error(
+        "The review service could not be reached. Please retry; the server may be starting.",
+      );
+    }
+    if (!response.ok) {
+      let data = {};
+      try {
+        data = await response.json();
+      } catch {}
+      throw Error(
+        data.error ||
+          (response.status === 404
+            ? "The new review service is not deployed yet. Please retry after the server update."
+            : "The review service returned an error. Please retry."),
+      );
+    }
+    return binary ? response.blob() : response.json();
+  }
+  function run(fn) {
+    return async (...args) => {
+      try {
+        await fn(...args);
+      } catch (e) {
+        notify(e.message, "error");
+      }
+    };
+  }
+  function options(id, rows, label, selected = "") {
+    const el = $(id);
+    el.replaceChildren(new Option(label, ""));
+    for (const row of rows) el.add(new Option(row.name || row.id, row.id));
+    el.value = selected;
+    el.disabled = S.busy || !rows.length;
+  }
+  function controls() {
+    $("submitBtn").disabled =
+      S.busy || !ready() || !ctx().studentId || !S.pages.length;
+    $("clearBtn").disabled = S.busy || !S.pages.length;
+    $("galleryBtn").disabled = S.busy || !ready() || !ctx().studentId;
+    $("cameraBtn").disabled = $("galleryBtn").disabled;
+    $("uploadPaperBtn").disabled =
+      S.busy || !S.inCharge || !ready() || !$("questionPaper").files.length;
+    for (const id of [
+      "year",
+      "classId",
+      "sectionId",
+      "examId",
+      "subject",
+      "studentId",
+    ])
+      $(id).disabled = S.busy || (id !== "year" && $(id).options.length < 2);
+  }
+  function clearPages() {
+    for (const p of S.pages) URL.revokeObjectURL(p.url);
+    S.pages = [];
+    renderPages();
+  }
+  function canChange() {
+    return (
+      !S.pages.length ||
+      confirm(
+        "Changing paper details will clear the selected answer images. Continue?",
+      )
+    );
+  }
+  function remember() {
+    const c = ctx();
+    for (const [k, v] of Object.entries({
+      sp_selectedYear: c.year,
+      sp_selectedClassId: c.classId,
+      sp_selectedSectionId: c.sectionId,
+      sp_selectedClassName: $("classId").selectedOptions[0]?.text || "",
+      sp_selectedSectionName: $("sectionId").selectedOptions[0]?.text || "",
+    }))
+      localStorage.setItem(k, v);
+    $("backLink").href =
+      "students.html?" +
+      new URLSearchParams({
+        year: c.year,
+        className: $("classId").selectedOptions[0]?.text || "",
+        sectionName: $("sectionId").selectedOptions[0]?.text || "",
+      });
+  }
+  async function loadCatalog(level, initial = false) {
+    const generation = ++S.request,
+      c = ctx(),
+      q = { year: c.year };
+    if (level !== "year" && c.classId) q.classId = c.classId;
+    if (level === "section" && c.sectionId) q.sectionId = c.sectionId;
+    const data = await request("/catalog?" + new URLSearchParams(q));
+    if (generation !== S.request) return;
+    options("classId", data.classes, "Select class", c.classId);
+    if (initial && !c.classId) {
+      const stored =
+        params.get("classId") || localStorage.getItem("sp_selectedClassId");
+      if (data.classes.some((x) => x.id === stored)) {
+        $("classId").value = stored;
+        return loadCatalog("class", true);
+      }
+    }
+    options(
+      "sectionId",
+      data.sections,
+      "Select section",
+      level === "year" ? "" : c.sectionId,
+    );
+    if (initial && data.sections.length) {
+      const stored =
+        params.get("sectionId") || localStorage.getItem("sp_selectedSectionId");
+      if (data.sections.some((x) => x.id === stored)) {
+        $("sectionId").value = stored;
+        return loadCatalog("section", false);
+      }
+    }
+    S.exams = data.exams;
+    options(
+      "examId",
+      data.exams,
+      "Select saved exam",
+      level === "section" ? c.examId : "",
+    );
+    options(
+      "studentId",
+      data.students.map((s) => ({
+        id: s.id,
+        name: (s.roll ? "Roll " + s.roll + " · " : "") + s.name,
+      })),
+      "Select student",
+    );
+    loadSubjects();
+    remember();
+    S.lastContext = ctx();
+    await Promise.all([loadPaper(), loadQueue()]);
+    controls();
+  }
+  function loadSubjects() {
+    const old = $("subject").value,
+      exam = S.exams.find((e) => e.id === $("examId").value);
+    options(
+      "subject",
+      (exam?.subjects || []).map((name) => ({ id: name, name })),
+      "Select subject",
+      old,
+    );
+    controls();
+  }
+  async function loadPaper() {
+    S.paper = null;
+    $("viewPaperBtn").hidden = true;
+    if (!ready()) {
+      $("paperInfo").textContent =
+        "Select an exam and subject to check the question paper.";
+      return;
+    }
+    const c = ctx(),
+      result = await request("/paper?" + new URLSearchParams(c));
+    if (identity(c) !== identity(ctx())) return;
+    S.paper = result.paper;
+    $("paperInfo").textContent = result.paper
+      ? "Question paper ready · " +
+        result.paper.name +
+        " · Version " +
+        result.paper.revision +
+        (result.paper.shared
+          ? " · Shared across this class"
+          : " · This section")
+      : "Question paper not uploaded yet. You can submit answer scripts now; they will wait for the Academic In-charge’s PDF.";
+    $("viewPaperBtn").hidden = !S.inCharge || !result.paper;
+  }
+  async function imagePage(file) {
+    if (!file.type.startsWith("image/") || file.size > 25 * 1024 * 1024)
+      throw Error("Choose an image smaller than 25 MB.");
+    const url = URL.createObjectURL(file);
+    try {
+      const image = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () =>
+          reject(
+            Error(
+              "This image could not be opened. Please use JPEG, PNG or WebP.",
+            ),
+          );
+        i.src = url;
+      });
+      const ratio = Math.min(
+          1,
+          2400 / Math.max(image.naturalWidth, image.naturalHeight),
+        ),
+        canvas = document.createElement("canvas");
+      canvas.width = Math.round(image.naturalWidth * ratio);
+      canvas.height = Math.round(image.naturalHeight * ratio);
+      canvas
+        .getContext("2d")
+        .drawImage(image, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((r) =>
+        canvas.toBlob(r, "image/jpeg", 0.94),
+      );
+      if (!blob || blob.size > 5 * 1024 * 1024)
+        throw Error("This page is too large. Please use a smaller photo.");
+      return {
+        blob,
+        url: URL.createObjectURL(blob),
+        name: file.name || "answer.jpg",
+      };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  async function addFiles(files) {
+    if (!files.length) return;
+    if (S.pages.length + files.length > 30)
+      throw Error("Upload at most 30 answer pages per student.");
+    S.busy = true;
+    controls();
+    try {
+      for (const file of files) S.pages.push(await imagePage(file));
+      renderPages();
+      notify(
+        "Check that all pages belong to the selected student and are in reading order.",
+      );
+    } finally {
+      S.busy = false;
+      renderPages();
+      controls();
+      $("gallery").value = "";
+      $("camera").value = "";
+    }
+  }
+  function renderPages() {
+    $("pageCount").textContent =
+      S.pages.length + " page" + (S.pages.length === 1 ? "" : "s");
+    $("pages").innerHTML = S.pages
+      .map(
+        (p, i) =>
+          `<article class="page"><img src="${esc(p.url)}" alt="Answer page ${i + 1}"><p>Page ${i + 1}</p><div class="actions"><button data-page-action="up" data-index="${i}" ${i === 0 ? "disabled" : ""} aria-label="Move page ${i + 1} earlier">↑</button><button data-page-action="down" data-index="${i}" ${i === S.pages.length - 1 ? "disabled" : ""} aria-label="Move page ${i + 1} later">↓</button><button data-page-action="rotate" data-index="${i}">Rotate</button><button data-page-action="remove" data-index="${i}">Remove</button></div></article>`,
+      )
+      .join("");
+    controls();
+  }
+  async function pageAction(event) {
+    const b = event.target.closest("[data-page-action]");
+    if (!b || S.busy) return;
+    const i = Number(b.dataset.index),
+      action = b.dataset.pageAction;
+    if (action === "remove") {
+      URL.revokeObjectURL(S.pages[i].url);
+      S.pages.splice(i, 1);
+    } else if (action === "up" || action === "down") {
+      const j = i + (action === "up" ? -1 : 1);
+      if (j >= 0 && j < S.pages.length)
+        [S.pages[i], S.pages[j]] = [S.pages[j], S.pages[i]];
+    } else if (action === "rotate") {
+      S.busy = true;
+      controls();
+      try {
+        const page = S.pages[i],
+          img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = page.url;
+        });
+        const canvas = document.createElement("canvas");
+        canvas.width = img.height;
+        canvas.height = img.width;
+        const g = canvas.getContext("2d");
+        g.translate(canvas.width, 0);
+        g.rotate(Math.PI / 2);
+        g.drawImage(img, 0, 0);
+        const blob = await new Promise((r) =>
+          canvas.toBlob(r, "image/jpeg", 0.96),
+        );
+        if (!blob) throw Error("Page could not be rotated.");
+        URL.revokeObjectURL(page.url);
+        page.blob = blob;
+        page.url = URL.createObjectURL(blob);
+      } finally {
+        S.busy = false;
+      }
+    }
+    renderPages();
+  }
+  async function submit() {
+    if (S.busy || !ready() || !ctx().studentId || !S.pages.length) return;
+    S.busy = true;
+    controls();
+    const c = ctx();
+    try {
+      const data = await request(
+          "/submissions?" +
+            new URLSearchParams({
+              year: c.year,
+              classId: c.classId,
+              sectionId: c.sectionId,
+              examId: c.examId,
+              subject: c.subject,
+            }),
+        ),
+        existing = data.submissions.find(
+          (r) => identity(r.context) === identity(c),
+        );
+      let revision = 0;
+      if (existing) {
+        if (["queued", "reviewing"].includes(existing.status))
+          throw Error("This student’s script is being reviewed. Please wait.");
+        if (
+          !confirm(
+            "Already submitted for this exam and subject. Replace it with these images? Earlier versions will be preserved.",
+          )
+        )
+          return;
+        revision = existing.revision;
+      }
+      const form = new FormData();
+      form.append("context", JSON.stringify(c));
+      form.append("replaceRevision", revision);
+      S.pages.forEach((p, i) =>
+        form.append(
+          "pages",
+          p.blob,
+          "page-" + String(i + 1).padStart(2, "0") + ".jpg",
+        ),
+      );
+      notify(
+        "Uploading answer pages. Please keep this page open until submission finishes.",
+      );
+      await request("/submissions", { method: "POST", body: form });
+      clearPages();
+      $("studentId").value = "";
+      notify(
+        "Answer script sent for review. You can select the next student.",
+        "success",
+      );
+      await loadQueue();
+    } finally {
+      S.busy = false;
+      controls();
+    }
+  }
+  async function uploadPaper() {
+    if (!S.inCharge || !ready()) return;
+    const c = ctx(),
+      file = $("questionPaper").files[0];
+    if (!file || file.size > 20 * 1024 * 1024)
+      throw Error("Select a question-paper PDF smaller than 20 MB.");
+    S.busy = true;
+    controls();
+    try {
+      const shared = $("sharedPaper").checked;
+      const target = shared
+        ? (
+            await request(
+              "/paper?" + new URLSearchParams({ ...c, shared: "true" }),
+            )
+          ).paper
+        : S.paper && !S.paper.shared
+          ? S.paper
+          : null;
+      let revision = target?.revision || 0;
+      if (
+        revision &&
+        !confirm(
+          "Replace this question paper? Existing completed reviews will keep their original paper version.",
+        )
+      )
+        return;
+      const form = new FormData();
+      form.append("context", JSON.stringify(c));
+      form.append("paper", file);
+      form.append("shared", String(shared));
+      form.append("replaceRevision", revision);
+      await request("/paper", { method: "POST", body: form });
+      $("questionPaper").value = "";
+      await Promise.all([loadPaper(), loadQueue()]);
+      notify(
+        "Question paper uploaded. Matching student submissions are ready for review.",
+        "success",
+      );
+    } finally {
+      S.busy = false;
+      controls();
+    }
+  }
+  async function session() {
+    const data = await request("/session");
+    S.inCharge = data.inCharge;
+    S.online = data.workerOnline;
+    $("account").textContent =
+      (S.inCharge ? "Academic In-charge · " : "Teacher · ") + data.email;
+    $("inChargePanel").hidden = !S.inCharge;
+    $("allClassesLabel").hidden = !S.inCharge;
+    $("queueTitle").textContent = S.inCharge
+      ? "Academic In-charge review queue"
+      : "My submissions";
+    $("workerState").textContent = S.online
+      ? "Connected · Using ChatGPT plan"
+      : "Review computer is not connected";
+    controls();
+  }
+  async function loadQueue() {
+    if (!S.user || !ctx().year) return;
+    const generation = ++S.queueRequest,
+      c = ctx(),
+      q = { year: c.year };
+    if (!S.inCharge || !$("allClasses").checked)
+      for (const k of ["classId", "sectionId", "examId", "subject"])
+        if (c[k]) q[k] = c[k];
+    const data = await request("/submissions?" + new URLSearchParams(q));
+    if (generation !== S.queueRequest) return;
+    S.submissions = data.submissions;
+    renderQueue();
+  }
+  function renderQueue() {
+    const all = S.submissions;
+    const count = (k) => all.filter((r) => r.displayStatus === k).length;
+    $("stats").innerHTML =
+      `<span class="stat">Submitted: ${all.length}</span><span class="stat">Pending: ${count("pending") + count("awaiting_paper")}</span><span class="stat">In progress: ${count("queued") + count("reviewing")}</span><span class="stat">Completed: ${count("completed")}</span>`;
+    const rows = all.filter(
+      (r) => !$("status").value || r.displayStatus === $("status").value,
+    );
+    $("combinedBtn").disabled = !rows.some(
+      (r) => r.status === "completed" && r.report,
+    );
+    $("queue").innerHTML = rows.length
+      ? rows
+          .map(
+            (r) =>
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.report ? "<p><strong>Teacher: " + esc(r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal) + " · AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${S.inCharge && ["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}">${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">View / Download Review PDF</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+          )
+          .join("")
+      : '<div class="empty">No submissions match these filters.</div>';
+  }
+  async function queueAction(event) {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+    const r = S.submissions.find((x) => x.id === button.dataset.id);
+    if (!r) return;
+    button.disabled = true;
+    try {
+      switch (button.dataset.action) {
+        case "pages": {
+          for (const u of S.urls) URL.revokeObjectURL(u);
+          S.urls = [];
+          $("scriptImages").replaceChildren();
+          $("scriptTitle").textContent =
+            r.context.studentName + " · Answer pages";
+          $("scriptDialog").showModal();
+          for (let i = 0; i < r.pages.length; i++) {
+            const blob = await request("/submissions/" + r.id + "/pages/" + i, {
+                binary: true,
+              }),
+              url = URL.createObjectURL(blob);
+            S.urls.push(url);
+            const figure = document.createElement("figure");
+            figure.style.margin = "0";
+            const label = document.createElement("figcaption");
+            label.textContent = "Page " + (i + 1);
+            const image = document.createElement("img");
+            image.src = url;
+            image.alt = "Answer page " + (i + 1);
+            figure.append(label, image);
+            $("scriptImages").append(figure);
+          }
+          break;
+        }
+        case "review":
+          await request("/submissions/" + r.id + "/review", {
+            method: "POST",
+            body: { revision: r.revision },
+          });
+          notify(
+            "Review queued for your connected ChatGPT review computer.",
+            "success",
+          );
+          await loadQueue();
+          break;
+        case "clearer": {
+          const note = prompt("Which pages need clearer images?");
+          if (note?.trim()) {
+            await request("/submissions/" + r.id + "/clearer-images", {
+              method: "POST",
+              body: { revision: r.revision, note: note.trim() },
+            });
+            notify(
+              "The teacher can now see your request for clearer pages.",
+              "success",
+            );
+            await loadQueue();
+          }
+          break;
+        }
+        case "report":
+          showReport(r, r.report);
+          break;
+        case "history": {
+          const data = await request("/submissions/" + r.id + "/history");
+          $("historyContent").innerHTML =
+            data.versions
+              .map(
+                (v) =>
+                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.report ? `<p>AI: ${esc(v.report.aiTotal ?? v.report.aiSubtotal)} / ${esc(v.report.maxTotal)}</p>` : ""}</div>`,
+              )
+              .join("") || "<p>No previous versions.</p>";
+          $("historyDialog").showModal();
+          break;
+        }
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+  function showReport(submission, r) {
+    S.currentReport = submission;
+    const c = submission.context,
+      list = (a) =>
+        a.length
+          ? "<ul>" + a.map((s) => "<li>" + esc(s) + "</li>").join("") + "</ul>"
+          : "<p>No specific observations recorded.</p>";
+    $("reportContent").innerHTML =
+      `<h2>St. Patrick’s School</h2><p style="text-align:center">AI Descriptive Paper Review · ${esc(c.year)}</p><p><strong>${esc(c.studentName)} · Roll ${esc(c.roll || "—")}</strong><br>${esc(c.className)} · ${esc(c.sectionName)}<br>${esc(c.examName)} · ${esc(c.subject)}</p><div class="totals"><strong>Teacher ${r.teacherTotal === null ? "subtotal" : "total"}: ${esc(r.teacherTotal ?? r.teacherSubtotal)} / ${r.maxTotal}<br>AI ${r.provisional ? "provisional subtotal" : "total"}: ${esc(r.aiTotal ?? r.aiSubtotal)} / ${r.maxTotal}</strong>${r.aiTotal !== null && r.teacherTotal !== null ? "<br>AI − teacher: " + esc(Math.round((r.aiTotal - r.teacherTotal) * 100) / 100) : ""}${r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : ""}</div><p>${esc(r.summary)}</p><h3>Question-wise assessment</h3><table><colgroup><col style="width:10%"><col style="width:9%"><col style="width:11%"><col style="width:9%"><col style="width:61%"></colgroup><thead><tr><th>Q.</th><th>Max.</th><th>Teacher</th><th>AI</th><th>Explanation and evidence</th></tr></thead><tbody>${r.questions.map((q) => `<tr><td>${esc(q.number)}${q.counted ? "" : " (not counted)"}</td><td>${q.maxMarks}</td><td>${q.teacherMarks ?? "Unclear"}</td><td>${q.aiMarks ?? "Unscored"}</td><td>${esc(q.reason)}${q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : ""}<br><small>Page(s): ${esc(q.pages.join(", ") || "Not located")}</small></td></tr>`).join("")}</tbody></table><h3>Student’s strengths</h3>${list(r.strengths)}<h3>Areas for improvement</h3>${list(r.improvements)}<h3>Correction review</h3>${list(r.correctionReview)}<h3>Question-paper review</h3>${list(r.paperReview)}<p><small>${esc(r.criteriaSource)}<br>Question-paper version ${submission.paperRevision} · Answer-script version ${submission.revision}<br>Reviewed ${esc(date(submission.reviewedAt))} · ${esc(submission.model || "ChatGPT")}<br>Teacher marks and AI assessments are recorded separately. School marks have not been changed.</small></p>`;
+    $("reportDialog").showModal();
+  }
+  function combinedReport() {
+    const rows = S.submissions.filter(
+      (r) =>
+        r.status === "completed" &&
+        r.report &&
+        (!$("status").value || r.displayStatus === $("status").value),
+    );
+    if (!rows.length) return;
+    const parts = [];
+    for (const r of rows) {
+      showReport(r, r.report);
+      parts.push(
+        '<section style="page-break-before:always;break-before:page">' +
+          $("reportContent").innerHTML +
+          "</section>",
+      );
+      $("reportDialog").close();
+    }
+    $("reportContent").innerHTML =
+      "<h2>St. Patrick’s School</h2><h3>Combined AI Descriptive Review · " +
+      esc(ctx().year) +
+      "</h3><p>" +
+      rows.length +
+      " completed student review(s). This compilation includes the currently filtered submissions.</p><table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>Teacher</th><th>AI</th></tr></thead><tbody>" +
+      rows
+        .map(
+          (r) =>
+            "<tr><td>" +
+            esc(r.context.studentName) +
+            " · " +
+            esc(r.context.roll) +
+            "</td><td>" +
+            esc(r.context.className) +
+            " / " +
+            esc(r.context.sectionName) +
+            "</td><td>" +
+            esc(r.context.examName) +
+            " / " +
+            esc(r.context.subject) +
+            "</td><td>" +
+            esc(
+              r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal,
+            ) +
+            "</td><td>" +
+            esc(r.report.aiTotal ?? "Provisional " + r.report.aiSubtotal) +
+            " / " +
+            r.report.maxTotal +
+            "</td></tr>",
+        )
+        .join("") +
+      "</tbody></table>" +
+      parts.join("");
+    S.currentReport = {
+      context: {
+        examName: "Combined_Review",
+        className: ctx().year,
+        sectionName: "",
+        subject: "",
+        roll: "",
+      },
+    };
+    $("reportDialog").showModal();
+  }
+  async function downloadPdf() {
+    if (!S.currentReport) return;
+    if (!window.html2pdf)
+      throw Error(
+        "The PDF library could not load. Please check your connection and retry.",
+      );
+    const b = $("downloadPdfBtn");
+    b.disabled = true;
+    try {
+      const c = S.currentReport.context,
+        filename =
+          [
+            c.examName,
+            c.className,
+            c.sectionName,
+            c.subject,
+            "Roll-" + c.roll,
+            "AI-Review",
+          ]
+            .join("_")
+            .replace(/[^\p{L}\p{N}._-]+/gu, "_") + ".pdf";
+      await html2pdf()
+        .set({
+          margin: [12, 10, 12, 10],
+          filename,
+          image: { type: "jpeg", quality: 0.98 },
+          html2canvas: { scale: 2, useCORS: true },
+          jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+          pagebreak: { mode: ["css", "legacy"] },
+        })
+        .from($("reportContent"))
+        .save();
+    } finally {
+      b.disabled = false;
+    }
+  }
+  async function start() {
+    firebase.initializeApp({
+      apiKey: "AIzaSyAszVhWXUUOYLQ7VimKmPKf1yEu_CI9RCE",
+      authDomain: "stpatricks-questionbank.firebaseapp.com",
+      projectId: "stpatricks-questionbank",
+      appId: "1:917615322861:web:c6c890aa2184dd395b8ee4",
+    });
+    const now = new Date(),
+      startYear =
+        now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    $("year").value =
+      params.get("year") ||
+      localStorage.getItem("sp_selectedYear") ||
+      startYear + "-" + String(startYear + 1).slice(-2);
+    firebase.auth().onAuthStateChanged(
+      run(async (user) => {
+        if (!user) {
+          location.replace("index.html");
+          return;
+        }
+        S.user = user;
+        await session();
+        await loadCatalog("year", true);
+        notify(
+          "Select the exam, subject and student, then upload the corrected answer pages.",
+        );
+      }),
+    );
+    function restore() {
+      for (const [k, v] of Object.entries(S.lastContext || {}))
+        if ($(k)) $(k).value = v;
+      controls();
+    }
+    for (const [id, level] of [
+      ["year", "year"],
+      ["classId", "class"],
+      ["sectionId", "section"],
+    ])
+      $(id).addEventListener(
+        "change",
+        run(async () => {
+          if (!canChange()) {
+            restore();
+            return;
+          }
+          clearPages();
+          options("examId", [], "Select saved exam");
+          options("subject", [], "Select subject");
+          options("studentId", [], "Select student");
+          if (level === "year") options("classId", [], "Select class");
+          if (level !== "section") options("sectionId", [], "Select section");
+          await loadCatalog(level);
+        }),
+      );
+    $("examId").onchange = run(async () => {
+      if (!canChange()) {
+        restore();
+        return;
+      }
+      clearPages();
+      loadSubjects();
+      S.lastContext = ctx();
+      await Promise.all([loadPaper(), loadQueue()]);
+    });
+    $("subject").onchange = run(async () => {
+      if (!canChange()) {
+        restore();
+        return;
+      }
+      clearPages();
+      S.lastContext = ctx();
+      await Promise.all([loadPaper(), loadQueue()]);
+      controls();
+    });
+    $("studentId").onchange = () => {
+      if (S.pages.length) {
+        if (confirm("Clear these images before changing student?"))
+          clearPages();
+        else {
+          $("studentId").value = S.studentAtUpload || "";
+        }
+      }
+      S.lastContext = ctx();
+      controls();
+    };
+    $("galleryBtn").onclick = () => {
+      S.studentAtUpload = ctx().studentId;
+      $("gallery").click();
+    };
+    $("cameraBtn").onclick = () => {
+      S.studentAtUpload = ctx().studentId;
+      $("camera").click();
+    };
+    $("gallery").onchange = run(() => addFiles([...$("gallery").files]));
+    $("camera").onchange = run(() => addFiles([...$("camera").files]));
+    $("pages").onclick = run(pageAction);
+    $("submitBtn").onclick = run(submit);
+    $("clearBtn").onclick = clearPages;
+    $("questionPaper").onchange = controls;
+    $("uploadPaperBtn").onclick = run(uploadPaper);
+    $("viewPaperBtn").onclick = run(async () => {
+      if (!S.paper) return;
+      const blob = await request("/paper/" + S.paper.id + "/file", {
+          binary: true,
+        }),
+        url = URL.createObjectURL(blob);
+      S.urls.push(url);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = S.paper.name;
+      a.click();
+    });
+    $("refreshBtn").onclick = run(async () => {
+      await session();
+      await Promise.all([loadQueue(), loadPaper()]);
+    });
+    $("status").onchange = renderQueue;
+    $("allClasses").onchange = run(loadQueue);
+    $("queue").onclick = run(queueAction);
+    $("downloadPdfBtn").onclick = run(downloadPdf);
+    $("combinedBtn").onclick = run(combinedReport);
+    $("pairBtn").onclick = run(async () => {
+      const data = await request("/pair", { method: "POST", body: {} });
+      $("pairCode").textContent = data.code;
+      $("pairDialog").showModal();
+    });
+    $("copyPairBtn").onclick = run(async () => {
+      await navigator.clipboard.writeText($("pairCode").textContent);
+      $("copyPairBtn").textContent = "Copied";
+    });
+    $("revokeBtn").onclick = run(async () => {
+      if (
+        confirm(
+          "Disconnect the review computer? Existing reports will be kept.",
+        )
+      ) {
+        await request("/workers/revoke", { method: "POST", body: {} });
+        await session();
+      }
+    });
+    document
+      .querySelectorAll("[data-close]")
+      .forEach((b) => (b.onclick = () => $(b.dataset.close).close()));
+    setInterval(() => {
+      if (S.user && !document.hidden && !S.busy)
+        Promise.all([session(), loadQueue()]).catch(() => {});
+    }, 20000);
+    window.addEventListener("beforeunload", (event) => {
+      if (S.pages.length || S.busy) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
+  }
+  window.addEventListener("DOMContentLoaded", run(start));
+})();

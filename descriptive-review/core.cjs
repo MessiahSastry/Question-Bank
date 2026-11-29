@@ -1,0 +1,324 @@
+"use strict";
+const crypto = require("node:crypto");
+const IN_CHARGE = "messiah.sastry@stpatricksschool.com";
+const GROUPS = {
+  Nursery: "nursery-lkg-ukg",
+  LKG: "nursery-lkg-ukg",
+  UKG: "nursery-lkg-ukg",
+  "1st Class": "class-1-2",
+  "2nd Class": "class-1-2",
+  "3rd Class": "class-3-5",
+  "4th Class": "class-3-5",
+  "5th Class": "class-3-5",
+  "6th Class": "class-6-9",
+  "7th Class": "class-6-9",
+  "8th Class": "class-6-9",
+  "9th Class": "class-6-9",
+  "10th Class": "class-10",
+};
+function fail(message, status = 400) {
+  const e = new Error(message);
+  e.status = status;
+  throw e;
+}
+function text(value, max = 200) {
+  if (typeof value !== "string" || !value.trim() || value.length > max)
+    fail("Invalid or missing text field.");
+  return value.trim();
+}
+function id(value) {
+  const v = text(value, 180);
+  if (v.includes("/") || v === "." || v === "..") fail("Invalid identifier.");
+  return v;
+}
+function context(value, student = false) {
+  const v = {};
+  for (const k of ["year", "classId", "sectionId", "examId"])
+    v[k] = id(value[k]);
+  v.subject = text(value.subject, 120);
+  if (student) v.studentId = id(value.studentId);
+  return v;
+}
+function key(kind, c) {
+  return (
+    kind +
+    "_" +
+    crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify([
+          c.year,
+          c.classId,
+          c.sectionId,
+          c.examId,
+          c.subject,
+          ...(kind === "script" ? [c.studentId] : []),
+        ]),
+      )
+      .digest("hex")
+  );
+}
+function isInCharge(user) {
+  return (
+    String(user?.email || "")
+      .trim()
+      .toLowerCase() === IN_CHARGE
+  );
+}
+function canRead(user, record) {
+  return isInCharge(user) || record.ownerUid === user.uid;
+}
+function mergeExams(base, classOverrides, sectionOverrides) {
+  const map = new Map(base.map((x) => [x.id, { ...x }]));
+  for (const rows of [classOverrides, sectionOverrides])
+    for (const row of rows) {
+      if (row.hidden === true) {
+        map.delete(row.id);
+        continue;
+      }
+      const old = map.get(row.id);
+      if (!old || ["class-only", "section-only"].includes(row.origin)) {
+        map.set(row.id, { ...row });
+        continue;
+      }
+      map.set(row.id, {
+        ...old,
+        ...row,
+        subjects:
+          Array.isArray(row.subjects) && row.subjects.length
+            ? row.subjects
+            : old.subjects,
+      });
+    }
+  return [...map.values()].sort((a, b) =>
+    String(a.name || a.id).localeCompare(String(b.name || b.id)),
+  );
+}
+function subjects(exam) {
+  return (exam.subjects || [])
+    .map((s) => (typeof s === "string" ? s : s?.name))
+    .filter(Boolean);
+}
+function sealBox(secret) {
+  if (!secret) fail("Review encryption is not configured.", 503);
+  const encryptionKey = crypto
+    .createHash("sha256")
+    .update("stpatricks-descriptive-review-v1\0" + secret)
+    .digest();
+  return {
+    seal(bytes, aad) {
+      const iv = crypto.randomBytes(12),
+        cipher = crypto.createCipheriv("aes-256-gcm", encryptionKey, iv);
+      cipher.setAAD(Buffer.from(aad));
+      const data = Buffer.concat([cipher.update(bytes), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), data]);
+    },
+    open(bytes, aad) {
+      const b = Buffer.from(bytes);
+      if (b.length < 28) fail("Stored review data is damaged.", 503);
+      const cipher = crypto.createDecipheriv(
+        "aes-256-gcm",
+        encryptionKey,
+        b.subarray(0, 12),
+      );
+      cipher.setAAD(Buffer.from(aad));
+      cipher.setAuthTag(b.subarray(12, 28));
+      return Buffer.concat([cipher.update(b.subarray(28)), cipher.final()]);
+    },
+  };
+}
+function checkFile(file, pdf = false) {
+  const b = file?.buffer;
+  if (!Buffer.isBuffer(b) || !b.length) fail("Choose a non-empty file.");
+  if (pdf) {
+    if (
+      b.length > 20 * 1024 * 1024 ||
+      !b.subarray(0, 5).equals(Buffer.from("%PDF-"))
+    )
+      fail("Upload a PDF smaller than 20 MB.");
+    return "application/pdf";
+  }
+  if (b.length > 5 * 1024 * 1024)
+    fail("Each answer image must be smaller than 5 MB.");
+  if (b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255)
+    return "image/jpeg";
+  if (
+    b.length >= 8 &&
+    b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  )
+    return "image/png";
+  if (
+    b.length >= 12 &&
+    b.subarray(0, 4).toString() === "RIFF" &&
+    b.subarray(8, 12).toString() === "WEBP"
+  )
+    return "image/webp";
+  fail("Only JPEG, PNG and WebP answer images are supported.");
+}
+function number(n, max = 1000) {
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > max)
+    fail("AI returned invalid marks.");
+  return n;
+}
+function strings(a) {
+  if (
+    !Array.isArray(a) ||
+    a.length > 100 ||
+    a.some((x) => typeof x !== "string" || x.length > 4000)
+  )
+    fail("AI returned invalid observations.");
+  return a;
+}
+function validateRubric(raw) {
+  if (
+    !raw ||
+    !Array.isArray(raw.questions) ||
+    !raw.questions.length ||
+    raw.questions.length > 200
+  )
+    fail("AI could not establish the questions and marking criteria.");
+  const maxTotal = number(raw.maxTotal),
+    seen = new Set();
+  if (!maxTotal)
+    fail("The descriptive maximum could not be established from the PDF.");
+  const groups = (raw.choiceGroups || []).map((g) => ({
+    id: text(g.id, 80),
+    requiredCount: number(g.requiredCount, 100),
+  }));
+  if (
+    new Set(groups.map((g) => g.id)).size !== groups.length ||
+    groups.some((g) => !Number.isInteger(g.requiredCount) || !g.requiredCount)
+  )
+    fail("Invalid internal-choice rules.");
+  const questions = raw.questions.map((q) => {
+    const num = text(q.number, 80);
+    if (seen.has(num)) fail("AI returned duplicate question numbers.");
+    seen.add(num);
+    const maxMarks = number(q.maxMarks);
+    if (!maxMarks) fail("Missing question maximum.");
+    const choiceGroup =
+      q.choiceGroup === null || q.choiceGroup === undefined
+        ? null
+        : text(q.choiceGroup, 80);
+    if (choiceGroup && !groups.some((g) => g.id === choiceGroup))
+      fail("Unknown choice group.");
+    return {
+      number: num,
+      maxMarks,
+      choiceGroup,
+      question: text(q.question, 10000),
+      criteria: text(q.criteria, 12000),
+    };
+  });
+  let computed = questions
+    .filter((q) => !q.choiceGroup)
+    .reduce((sum, q) => sum + q.maxMarks, 0);
+  for (const group of groups) {
+    const members = questions
+      .filter((q) => q.choiceGroup === group.id)
+      .sort((a, b) => b.maxMarks - a.maxMarks);
+    if (members.length < group.requiredCount)
+      fail("Invalid internal-choice count.");
+    computed += members
+      .slice(0, group.requiredCount)
+      .reduce((sum, q) => sum + q.maxMarks, 0);
+  }
+  if (Math.abs(computed - maxTotal) > 0.001)
+    fail(
+      "Question maxima and internal choices do not match the descriptive total.",
+    );
+  return {
+    maxTotal,
+    questions,
+    choiceGroups: groups,
+    source: "AI-generated criteria from uploaded question-paper PDF",
+  };
+}
+function validateReport(raw, rubric, pageCount) {
+  if (
+    !raw ||
+    !Array.isArray(raw.questions) ||
+    raw.questions.length !== rubric.questions.length
+  )
+    fail("The AI review is incomplete.");
+  const seen = new Set();
+  const questions = raw.questions.map((q) => {
+    const expected = rubric.questions.find((x) => x.number === q.number);
+    if (!expected || seen.has(q.number))
+      fail("Unknown or repeated question in AI review.");
+    seen.add(q.number);
+    if (typeof q.counted !== "boolean" || (!expected.choiceGroup && !q.counted))
+      fail("Invalid counted-question selection.");
+    const aiMarks =
+        q.aiMarks === null ? null : number(q.aiMarks, expected.maxMarks),
+      teacherMarks =
+        q.teacherMarks === null
+          ? null
+          : number(q.teacherMarks, expected.maxMarks);
+    if (
+      !Array.isArray(q.pages) ||
+      q.pages.some((p) => !Number.isInteger(p) || p < 1 || p > pageCount)
+    )
+      fail("Invalid supporting page reference.");
+    return {
+      number: q.number,
+      maxMarks: expected.maxMarks,
+      counted: q.counted,
+      aiMarks,
+      teacherMarks,
+      pages: [...new Set(q.pages)],
+      reason: text(q.reason, 6000),
+      evidence: typeof q.evidence === "string" ? q.evidence.slice(0, 3000) : "",
+    };
+  });
+  for (const group of rubric.choiceGroups)
+    if (
+      questions.filter(
+        (q) =>
+          q.counted &&
+          rubric.questions.find((x) => x.number === q.number).choiceGroup ===
+            group.id,
+      ).length !== group.requiredCount
+    )
+      fail("AI did not follow the paper’s internal-choice rules.");
+  const counted = questions.filter((q) => q.counted),
+    sum = (k) =>
+      Math.round(counted.reduce((s, q) => s + (q[k] ?? 0), 0) * 100) / 100;
+  if (counted.reduce((s, q) => s + q.maxMarks, 0) > rubric.maxTotal + 0.001)
+    fail("Counted maximum exceeds the paper maximum.");
+  const provisional = counted.some((q) => q.aiMarks === null);
+  return {
+    questions,
+    maxTotal: rubric.maxTotal,
+    aiSubtotal: sum("aiMarks"),
+    aiTotal: provisional ? null : sum("aiMarks"),
+    teacherSubtotal: sum("teacherMarks"),
+    teacherTotal: counted.some((q) => q.teacherMarks === null)
+      ? null
+      : sum("teacherMarks"),
+    provisional,
+    summary: text(raw.summary, 10000),
+    strengths: strings(raw.strengths),
+    improvements: strings(raw.improvements),
+    correctionReview: strings(raw.correctionReview),
+    paperReview: strings(raw.paperReview),
+    criteriaSource: rubric.source,
+  };
+}
+module.exports = {
+  IN_CHARGE,
+  GROUPS,
+  fail,
+  text,
+  id,
+  context,
+  key,
+  isInCharge,
+  canRead,
+  mergeExams,
+  subjects,
+  sealBox,
+  checkFile,
+  validateRubric,
+  validateReport,
+};

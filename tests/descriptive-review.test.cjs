@@ -1,0 +1,539 @@
+"use strict";
+const test = require("node:test"),
+  assert = require("node:assert/strict");
+const express = require("express"),
+  multer = require("multer");
+const C = require("../descriptive-review/core.cjs"),
+  router = require("../descriptive-review/router.cjs");
+const rubric = {
+  maxTotal: 12,
+  choiceGroups: [],
+  questions: [
+    {
+      number: "1",
+      question: "Explain A.",
+      criteria: "Four specific points.",
+      maxMarks: 4,
+      choiceGroup: null,
+    },
+    {
+      number: "2",
+      question: "Explain B.",
+      criteria: "Eight specific points.",
+      maxMarks: 8,
+      choiceGroup: null,
+    },
+  ],
+};
+const report = {
+  questions: [
+    {
+      number: "1",
+      counted: true,
+      aiMarks: 3,
+      teacherMarks: 2,
+      pages: [1],
+      reason: "Three correct points.",
+      evidence: "Point A",
+    },
+    {
+      number: "2",
+      counted: true,
+      aiMarks: 5,
+      teacherMarks: 4,
+      pages: [1],
+      reason: "Five correct points.",
+      evidence: "Point B",
+    },
+  ],
+  summary: "Review summary.",
+  strengths: ["Correct definitions."],
+  improvements: ["Explain all points."],
+  correctionReview: ["Check partial credit in Q1."],
+  paperReview: ["Both questions are clear."],
+};
+test("identity keeps subjects, sections, exams and students separate", () => {
+  const c = {
+      year: "2026-27",
+      classId: "7",
+      sectionId: "green",
+      examId: "SA1",
+      subject: "English 1",
+      studentId: "s1",
+    },
+    base = C.key("script", c);
+  for (const [k, v] of Object.entries({
+    subject: "English 2",
+    sectionId: "yellow",
+    examId: "FA1",
+    studentId: "s2",
+    year: "2027-28",
+  }))
+    assert.notEqual(C.key("script", { ...c, [k]: v }), base);
+  assert.throws(() => C.context({ ...c, classId: "7/other" }));
+});
+test("exam resolver follows group, class and section precedence", () => {
+  const rows = C.mergeExams(
+    [{ id: "SA1", name: "SA1", subjects: ["English"] }],
+    [{ id: "SA1", name: "School SA1", subjects: [] }],
+    [{ id: "SA1", subjects: ["English 1", "English 2"] }],
+  );
+  assert.equal(rows[0].name, "School SA1");
+  assert.deepEqual(rows[0].subjects, ["English 1", "English 2"]);
+  assert.equal(C.mergeExams(rows, [], [{ id: "SA1", hidden: true }]).length, 0);
+});
+test("only Messiah account is the Academic In-charge, regardless of display name", () => {
+  assert(C.isInCharge({ email: C.IN_CHARGE.toUpperCase() }));
+  assert(
+    !C.isInCharge({
+      email: "fouziya@stpatricksschool.com",
+      displayName: C.IN_CHARGE,
+    }),
+  );
+  assert(
+    !C.isInCharge({ email: "teacher@stpatricksschool.com", inCharge: true }),
+  );
+});
+test("encrypted records and media are bound to their exact storage identity", () => {
+  const box = C.sealBox("test-only-key"),
+    sealed = box.seal(Buffer.from("student private answer"), "path-a");
+  assert(!sealed.includes(Buffer.from("student private answer")));
+  assert.equal(box.open(sealed, "path-a").toString(), "student private answer");
+  assert.throws(() => box.open(sealed, "path-b"));
+  const tampered = Buffer.from(sealed);
+  tampered[29] ^= 1;
+  assert.throws(() => box.open(tampered, "path-a"));
+});
+test("marks are recomputed and incomplete or invalid results cannot become final totals", () => {
+  const r = C.validateReport(
+    { ...report, aiTotal: 999 },
+    C.validateRubric(rubric),
+    1,
+  );
+  assert.equal(r.aiTotal, 8);
+  assert.equal(r.teacherTotal, 6);
+  const partial = structuredClone(report);
+  partial.questions[0].aiMarks = null;
+  const p = C.validateReport(partial, rubric, 1);
+  assert.equal(p.aiTotal, null);
+  assert.equal(p.aiSubtotal, 5);
+  assert(p.provisional);
+  for (const mutate of [
+    (r) => r.questions.pop(),
+    (r) => (r.questions[0].aiMarks = 8),
+    (r) => (r.questions[0].pages = [2]),
+    (r) => (r.questions[1].number = "1"),
+    (r) => (r.questions[0].aiMarks = "3"),
+  ]) {
+    const bad = structuredClone(report);
+    mutate(bad);
+    assert.throws(() => C.validateReport(bad, rubric, 1));
+  }
+});
+test("OR alternatives and answer-any-N limits are enforced", () => {
+  const r = C.validateRubric({
+    maxTotal: 4,
+    choiceGroups: [{ id: "or1", requiredCount: 1 }],
+    questions: [
+      {
+        number: "1a",
+        maxMarks: 4,
+        question: "A",
+        criteria: "A",
+        choiceGroup: "or1",
+      },
+      {
+        number: "1b",
+        maxMarks: 4,
+        question: "B",
+        criteria: "B",
+        choiceGroup: "or1",
+      },
+    ],
+  });
+  const raw = {
+    ...report,
+    questions: report.questions.map((q, i) => ({
+      ...q,
+      number: i ? "1b" : "1a",
+      aiMarks: 2,
+      teacherMarks: 2,
+      counted: i === 0,
+    })),
+  };
+  assert.equal(C.validateReport(raw, r, 1).aiTotal, 2);
+  raw.questions[1].counted = true;
+  assert.throws(() => C.validateReport(raw, r, 1));
+  assert.throws(() => C.validateRubric({ ...rubric, maxTotal: 100 }));
+});
+
+function fakeDatabase() {
+  const store = new Map();
+  let lock = Promise.resolve();
+  const clone = (x) => (x === undefined ? undefined : structuredClone(x));
+  class Doc {
+    constructor(path) {
+      this.path = path;
+      this.id = path.split("/").pop();
+    }
+    collection(name) {
+      return new Collection(this.path + "/" + name);
+    }
+    async get() {
+      return snap(this.path);
+    }
+    async set(value) {
+      store.set(this.path, clone(value));
+    }
+  }
+  const snap = (p) => ({
+    id: p.split("/").pop(),
+    ref: new Doc(p),
+    exists: store.has(p),
+    data: () => clone(store.get(p)),
+  });
+  class Collection {
+    constructor(path, filters = []) {
+      this.path = path;
+      this.filters = filters;
+    }
+    doc(id) {
+      return new Doc(this.path + "/" + id);
+    }
+    where(k, op, v) {
+      assert.equal(op, "==");
+      return new Collection(this.path, [...this.filters, [k, v]]);
+    }
+    async get() {
+      const docs = [...store.keys()]
+        .filter(
+          (p) =>
+            p.startsWith(this.path + "/") &&
+            !p.slice(this.path.length + 1).includes("/") &&
+            this.filters.every(([k, v]) => store.get(p)[k] === v),
+        )
+        .map(snap);
+      return { docs, empty: !docs.length };
+    }
+  }
+  return {
+    store,
+    collection: (p) => new Collection(p),
+    runTransaction: (fn) => {
+      const result = lock.then(async () => {
+        const writes = [];
+        const value = await fn({
+          get: (r) => r.get(),
+          set: (r, v) => writes.push([r.path, v]),
+        });
+        writes.forEach(([p, v]) => store.set(p, clone(v)));
+        return value;
+      });
+      lock = result.catch(() => {});
+      return result;
+    },
+  };
+}
+test("authenticated submission, owner controls, replacement history and complete worker lifecycle", async (t) => {
+  const db = fakeDatabase(),
+    objects = new Map(),
+    accounts = {
+      teacher: { uid: "teacher", email: "teacher@stpatricksschool.com" },
+      other: { uid: "other", email: "other@stpatricksschool.com" },
+      owner: { uid: "owner", email: C.IN_CHARGE },
+      fouziya: { uid: "fouziya", email: "fouziya@stpatricksschool.com" },
+    };
+  const admin = {
+    auth: () => ({
+      verifyIdToken: async (token) => {
+        if (!accounts[token]) throw Error();
+        return accounts[token];
+      },
+      getUser: async (uid) => accounts[uid],
+    }),
+    storage: () => ({
+      bucket: () => ({
+        file: (path) => ({
+          save: async (bytes) => objects.set(path, Buffer.from(bytes)),
+          download: async () => [objects.get(path)],
+          delete: async () => objects.delete(path),
+        }),
+      }),
+    }),
+  };
+  const y = "years/2026-27/classes/c7";
+  db.store.set(y, { name: "7th Class" });
+  db.store.set(y + "/sections/green", { name: "Greenhouse" });
+  db.store.set(y + "/sections/yellow", { name: "Yellowhouse" });
+  db.store.set(y + "/sections/green/students/s1", {
+    name: "Student One",
+    roll: 1,
+  });
+  db.store.set(y + "/sections/green/students/s2", {
+    name: "Student Two",
+    roll: 2,
+  });
+  db.store.set("years/2026-27/exams/classGroups/class-6-9/SA1", {
+    name: "Summative Assessment 1",
+    subjects: ["English 1", "English 2"],
+  });
+  const app = express();
+  app.use(express.json());
+  app.use(
+    "/review",
+    router({ express, multer, admin, db, encryptionSecret: "unit-test-key" }),
+  );
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => server.close());
+  const base = "http://127.0.0.1:" + server.address().port + "/review";
+  async function call(
+    path,
+    as = "teacher",
+    body,
+    method = body === undefined ? "GET" : "POST",
+  ) {
+    const headers = {};
+    if (as)
+      headers.Authorization = as.startsWith("worker.")
+        ? "Bearer " + as
+        : "Bearer " + as;
+    if (body && !(body instanceof FormData))
+      headers["Content-Type"] = "application/json";
+    const response = await fetch(base + path, {
+      method,
+      headers,
+      body:
+        body === undefined
+          ? undefined
+          : body instanceof FormData
+            ? body
+            : JSON.stringify(body),
+    });
+    const value = response.headers
+      .get("content-type")
+      ?.includes("application/json")
+      ? await response.json()
+      : new Uint8Array(await response.arrayBuffer());
+    return { status: response.status, value };
+  }
+  const context = {
+    year: "2026-27",
+    classId: "c7",
+    sectionId: "green",
+    examId: "SA1",
+    subject: "English 1",
+    studentId: "s1",
+  };
+  const jpeg = Buffer.from([255, 216, 255, 1, 2, 3]);
+  function script(c = context, revision = 0) {
+    const f = new FormData();
+    f.append("context", JSON.stringify(c));
+    f.append("replaceRevision", String(revision));
+    f.append("pages", new Blob([jpeg], { type: "image/jpeg" }), "page.jpg");
+    return f;
+  }
+  function paper(c = context, shared = false, revision = 0) {
+    const f = new FormData();
+    f.append("context", JSON.stringify(c));
+    f.append("shared", String(shared));
+    f.append("replaceRevision", String(revision));
+    f.append(
+      "paper",
+      new Blob(["%PDF-1.7\nquestion paper"], { type: "application/pdf" }),
+      "paper.pdf",
+    );
+    return f;
+  }
+  assert.equal((await call("/session", null)).status, 401);
+  assert.equal(
+    (await call("/catalog?" + new URLSearchParams(context))).value.students
+      .length,
+    2,
+  );
+  assert.equal((await call("/paper", "teacher", paper())).status, 403);
+  assert.equal((await call("/paper", "fouziya", paper())).status, 403);
+  assert.equal(
+    (
+      await call(
+        "/submissions",
+        "teacher",
+        script({ ...context, studentId: "not-here" }),
+      )
+    ).status,
+    400,
+  );
+  const uploaded = await call("/submissions", "teacher", script());
+  assert.equal(uploaded.status, 201);
+  const sid = uploaded.value.id;
+  assert.equal(
+    (await call("/submissions")).value.submissions[0].displayStatus,
+    "awaiting_paper",
+  );
+  assert.equal((await call("/submissions/" + sid, "other")).status, 403);
+  assert.equal(
+    (await call("/submissions/" + sid + "/pages/0", "other")).status,
+    403,
+  );
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
+      .status,
+    403,
+  );
+  assert.equal((await call("/submissions", "teacher", script())).status, 409);
+  assert.equal(
+    (await call("/paper", "owner", paper(context, true))).status,
+    200,
+  );
+  assert.equal(
+    (await call("/submissions")).value.submissions[0].displayStatus,
+    "pending",
+  );
+  const pid = (await call("/paper?" + new URLSearchParams(context), "owner"))
+    .value.paper.id;
+  assert.equal((await call("/paper/" + pid + "/file", "teacher")).status, 403);
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "owner", { revision: 1 }))
+      .status,
+    503,
+    "No worker must not fake an AI review",
+  );
+  const code = (await call("/pair", "owner", {})).value.code,
+    pair = await call("/pair/complete", null, { code }),
+    credential = pair.value.credential;
+  assert.equal(pair.status, 200);
+  assert.equal((await call("/pair/complete", null, { code })).status, 401);
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "owner", { revision: 1 }))
+      .status,
+    200,
+  );
+  const job = (await call("/worker/poll", credential, {})).value.job;
+  assert.equal(job.id, sid);
+  assert.equal(
+    (await call("/submissions", "teacher", script(context, 1))).status,
+    409,
+  );
+  assert.equal(
+    (
+      await call("/worker/jobs/" + sid + "/file", credential, {
+        claim: "wrong",
+        page: 0,
+      })
+    ).status,
+    409,
+  );
+  assert.deepEqual(
+    Buffer.from(
+      (
+        await call("/worker/jobs/" + sid + "/file", credential, {
+          claim: job.claim,
+          page: 0,
+        })
+      ).value,
+    ),
+    jpeg,
+  );
+  assert.equal(
+    (
+      await call("/worker/jobs/" + sid + "/rubric", credential, {
+        claim: job.claim,
+        rubric,
+      })
+    ).status,
+    200,
+  );
+  const invalid = structuredClone(report);
+  invalid.questions[0].aiMarks = 99;
+  assert.equal(
+    (
+      await call("/worker/jobs/" + sid + "/complete", credential, {
+        claim: job.claim,
+        model: "test-model",
+        report: invalid,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await call("/submissions/" + sid)).value.submission.status,
+    "reviewing",
+  );
+  assert.equal(
+    (
+      await call("/worker/jobs/" + sid + "/complete", credential, {
+        claim: job.claim,
+        model: "test-model",
+        report,
+      })
+    ).status,
+    200,
+  );
+  const completed = (await call("/submissions/" + sid)).value.submission;
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.report.aiTotal, 8);
+  assert.equal(completed.report.teacherTotal, 6);
+  const replacements = await Promise.all([
+    call("/submissions", "teacher", script(context, 1)),
+    call("/submissions", "teacher", script(context, 1)),
+  ]);
+  assert.deepEqual(replacements.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(
+    (await call("/submissions/" + sid + "/history")).value.versions[0].report
+      .aiTotal,
+    8,
+  );
+  assert.equal(
+    (
+      await call(
+        "/submissions",
+        "teacher",
+        script({ ...context, subject: "English 2" }),
+      )
+    ).status,
+    201,
+  );
+  assert.equal(
+    (
+      await call(
+        "/submissions",
+        "other",
+        script({ ...context, studentId: "s2" }),
+      )
+    ).status,
+    201,
+  );
+  assert.equal((await call("/submissions")).value.submissions.length, 2);
+  assert.equal(
+    (await call("/submissions", "owner")).value.submissions.length,
+    3,
+  );
+  assert.equal((await call("/workers/revoke", "owner", {})).status, 200);
+  assert.equal((await call("/worker/poll", credential, {})).status, 401);
+  for (const bytes of objects.values())
+    assert(
+      !bytes.subarray(0, 5).equals(Buffer.from("%PDF-")),
+      "Question papers are encrypted at rest",
+    );
+  for (const value of db.store.values())
+    if (value.kind)
+      assert(
+        !JSON.stringify(value).includes("Student One"),
+        "Student data is encrypted at rest",
+      );
+});
+test("Section Tools placement is immediately after OMR and carries selected context", () => {
+  const fs = require("node:fs"),
+    html = fs.readFileSync(
+      require("node:path").join(__dirname, "../students.html"),
+      "utf8",
+    );
+  assert.match(
+    html,
+    /id="omrScannerBtn">OMR Scanner<\/button>\s*<button[^>]*id="descriptiveReviewBtn"/,
+  );
+  assert.match(
+    html,
+    /year: academicYear, classId: currentClassId, sectionId: currentSectionId/,
+  );
+});

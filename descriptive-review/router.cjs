@@ -1,0 +1,845 @@
+"use strict";
+const crypto = require("node:crypto");
+const C = require("./core.cjs");
+const random = () => crypto.randomBytes(32).toString("base64url");
+const digest = (s) => crypto.createHash("sha256").update(s).digest("hex");
+module.exports = function createReviewRouter({
+  express,
+  multer,
+  admin,
+  db,
+  encryptionSecret,
+  bucketName,
+}) {
+  const router = express.Router(),
+    box = C.sealBox(encryptionSecret),
+    records = db.collection("campusDescriptiveReviewsV1");
+  const bucket = admin
+    .storage()
+    .bucket(bucketName || "stpatricks-questionbank.firebasestorage.app");
+  const asyncRoute = (fn) => (req, res, next) =>
+    Promise.resolve(fn(req, res)).catch(next);
+  const encode = (r) => {
+    const bytes = Buffer.from(JSON.stringify(r));
+    if (bytes.length > 700000) C.fail("Review is too large to save.");
+    return {
+      kind: r.kind,
+      ownerUid: r.ownerUid || "",
+      status: r.status || "",
+      updatedAt: r.updatedAt || Date.now(),
+      sealed: box.seal(bytes, r.id).toString("base64"),
+    };
+  };
+  const decode = (s) =>
+    s.exists
+      ? JSON.parse(
+          box.open(Buffer.from(s.data().sealed, "base64"), s.id).toString(),
+        )
+      : null;
+  const read = async (id) => decode(await records.doc(id).get());
+  const write = (r) => records.doc(r.id).set(encode(r));
+  const transaction = async (id, fn) =>
+    db.runTransaction(async (tx) => {
+      const ref = records.doc(id),
+        old = decode(await tx.get(ref));
+      const next = await fn(old, tx);
+      if (next) tx.set(ref, encode(next));
+      return next;
+    });
+  const owner = (req) => {
+    if (!C.isInCharge(req.user))
+      C.fail("Only the Academic In-charge can perform this action.", 403);
+  };
+  const schoolAuth = asyncRoute(async (req, res) => {
+    const match = /^Bearer (.+)$/.exec(req.headers.authorization || "");
+    if (!match) C.fail("Please sign in through Campus Connect.", 401);
+    let user;
+    try {
+      user = await admin.auth().verifyIdToken(match[1], true);
+    } catch {
+      C.fail("Your school sign-in has expired. Please sign in again.", 401);
+    }
+    if (
+      !String(user.email || "")
+        .toLowerCase()
+        .endsWith("@stpatricksschool.com")
+    )
+      C.fail("Use your school account.", 403);
+    const account = await admin.auth().getUser(user.uid);
+    if (
+      account.disabled ||
+      String(account.email || "").toLowerCase() !==
+        String(user.email || "").toLowerCase()
+    )
+      C.fail("School account is not available.", 403);
+    req.user = user;
+    req.reviewNext();
+  });
+  const auth = (req, res, next) => {
+    req.reviewNext = next;
+    schoolAuth(req, res, next);
+  };
+  const paperUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: 20 * 1024 * 1024,
+      files: 1,
+      fields: 8,
+      fieldSize: 16384,
+    },
+  });
+  const pageUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: 5 * 1024 * 1024,
+      files: 30,
+      fields: 8,
+      fieldSize: 16384,
+    },
+  });
+  async function catalog(c) {
+    const clsRef = db
+        .collection("years")
+        .doc(c.year)
+        .collection("classes")
+        .doc(c.classId),
+      cls = await clsRef.get();
+    if (!cls.exists) C.fail("Class not found.");
+    const section = await clsRef.collection("sections").doc(c.sectionId).get();
+    if (!section.exists) C.fail("Section not found.");
+    const group = C.GROUPS[cls.data().name] || "default";
+    const snapshots = await Promise.all([
+      db
+        .collection("years")
+        .doc(c.year)
+        .collection("exams")
+        .doc("classGroups")
+        .collection(group)
+        .get(),
+      clsRef.collection("examOverrides").get(),
+      section.ref.collection("examOverrides").get(),
+    ]);
+    const rows = (s) => s.docs.map((d) => ({ ...d.data(), id: d.id })),
+      exams = C.mergeExams(...snapshots.map(rows));
+    return {
+      className: cls.data().name || c.classId,
+      sectionName: section.data().name || c.sectionId,
+      exams,
+      sectionRef: section.ref,
+    };
+  }
+  async function validatedContext(raw, student = false) {
+    const c = C.context(raw, student),
+      cat = await catalog(c),
+      exam = cat.exams.find((e) => e.id === c.examId);
+    if (!exam || !C.subjects(exam).includes(c.subject))
+      C.fail("Select a saved exam and one of its configured subjects.");
+    const result = {
+      ...c,
+      className: cat.className,
+      sectionName: cat.sectionName,
+      examName: exam.name || exam.id,
+    };
+    if (student) {
+      const st = await cat.sectionRef
+        .collection("students")
+        .doc(c.studentId)
+        .get();
+      if (!st.exists || st.data().isDeleted)
+        C.fail("Student is not in the selected section.");
+      result.studentName = st.data().name || "";
+      result.roll = String(st.data().roll ?? "");
+    }
+    return result;
+  }
+  async function paperFor(c) {
+    return (
+      (await read(C.key("paper", c))) ||
+      (await read(C.key("paper", { ...c, sectionId: "*" })))
+    );
+  }
+  async function saveFile(file, type) {
+    const path = "descriptive-review/v1/" + crypto.randomUUID();
+    await bucket.file(path).save(box.seal(file.buffer, path), {
+      resumable: false,
+      metadata: {
+        contentType: "application/octet-stream",
+        cacheControl: "private, no-store",
+      },
+    });
+    return {
+      path,
+      type,
+      name: String(file.originalname || "file").slice(0, 180),
+      size: file.buffer.length,
+    };
+  }
+  async function bytes(file) {
+    const [encrypted] = await bucket.file(file.path).download();
+    return box.open(encrypted, file.path);
+  }
+  async function removeFiles(files) {
+    await Promise.allSettled(files.map((f) => bucket.file(f.path).delete()));
+  }
+  async function getScript(req) {
+    const r = await read(C.id(req.params.id));
+    if (!r || r.kind !== "script") C.fail("Submission not found.", 404);
+    if (!C.canRead(req.user, r))
+      C.fail("You can only open your own submissions.", 403);
+    return r;
+  }
+  function sendFile(res, b, type) {
+    res
+      .set({
+        "Content-Type": type,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      })
+      .send(b);
+  }
+  function expectedRevision(raw, old) {
+    const n = raw === undefined || raw === "" ? 0 : Number(raw);
+    if (!Number.isInteger(n) || n < 0 || n !== (old?.revision || 0))
+      C.fail(
+        "A submission or paper already exists or has changed. Refresh before replacing it.",
+        409,
+      );
+  }
+
+  // Worker credentials authorize only jobs explicitly queued by the Academic In-charge.
+  async function workerAuth(req) {
+    const match = /^Bearer worker\.([a-f0-9-]+)\.([A-Za-z0-9_-]+)$/.exec(
+      req.headers.authorization || "",
+    );
+    if (!match) C.fail("Review computer is not paired.", 401);
+    const worker = await read("worker_" + match[1]);
+    if (
+      !worker ||
+      worker.kind !== "worker" ||
+      worker.revoked ||
+      worker.expiresAt < Date.now() ||
+      digest(match[2]) !== worker.tokenHash
+    )
+      C.fail("Review computer pairing has expired.", 401);
+    const user = await admin.auth().getUser(worker.ownerUid);
+    if (user.disabled || !C.isInCharge(user))
+      C.fail("Academic In-charge account is unavailable.", 403);
+    worker.lastSeen = Date.now();
+    await write(worker);
+    return worker;
+  }
+  async function claimed(req, worker) {
+    const r = await read(C.id(req.params.id));
+    if (
+      !r ||
+      r.kind !== "script" ||
+      r.status !== "reviewing" ||
+      r.workerId !== worker.id ||
+      !req.body.claim ||
+      r.claim !== req.body.claim ||
+      r.leaseUntil < Date.now()
+    )
+      C.fail("Review job has changed or its lease expired.", 409);
+    return r;
+  }
+  router.post(
+    "/pair/complete",
+    asyncRoute(async (req, res) => {
+      const code = C.text(req.body.code, 100),
+        pairId = "pair_" + digest(code),
+        token = random(),
+        workerId = crypto.randomUUID();
+      await transaction(pairId, (old) => {
+        if (
+          !old ||
+          old.kind !== "pair" ||
+          old.used ||
+          old.expiresAt < Date.now()
+        )
+          C.fail("Pairing code is invalid or expired.", 401);
+        old.used = true;
+        return old;
+      });
+      const pair = await read(pairId);
+      const account = await admin.auth().getUser(pair.ownerUid);
+      if (account.disabled || !C.isInCharge(account))
+        C.fail("Academic In-charge account is unavailable.", 403);
+      await write({
+        id: "worker_" + workerId,
+        kind: "worker",
+        ownerUid: pair.ownerUid,
+        tokenHash: digest(token),
+        lastSeen: Date.now(),
+        expiresAt: Date.now() + 30 * 86400000,
+        revoked: false,
+      });
+      res.json({
+        credential: "worker." + workerId + "." + token,
+        expiresAt: Date.now() + 30 * 86400000,
+      });
+    }),
+  );
+  router.post(
+    "/worker/poll",
+    asyncRoute(async (req, res) => {
+      const worker = await workerAuth(req),
+        snap = await records.where("kind", "==", "script").get();
+      let job = null;
+      const rows = snap.docs
+        .map(decode)
+        .filter(
+          (r) =>
+            r?.kind === "script" &&
+            (r.status === "queued" ||
+              (r.status === "reviewing" && r.leaseUntil < Date.now())),
+        )
+        .sort((a, b) => a.updatedAt - b.updatedAt);
+      for (const row of rows) {
+        const result = await transaction(row.id, (old) => {
+          if (
+            !old ||
+            !["queued", "reviewing"].includes(old.status) ||
+            (old.status === "reviewing" && old.leaseUntil > Date.now())
+          )
+            return null;
+          if ((old.attempts || 0) >= 3) {
+            old.status = "failed";
+            old.failure =
+              "Review was interrupted repeatedly. Academic In-charge can retry.";
+            old.updatedAt = Date.now();
+            return old;
+          }
+          old.status = "reviewing";
+          old.workerId = worker.id;
+          old.claim = random();
+          old.leaseUntil = Date.now() + 10 * 60000;
+          old.attempts = (old.attempts || 0) + 1;
+          old.updatedAt = Date.now();
+          return old;
+        });
+        if (result?.status === "reviewing") {
+          const paper = await read(result.paperId);
+          if (!paper || paper.revision !== result.paperRevision) {
+            result.status = "pending";
+            result.failure =
+              "Question paper changed. Please review using the latest paper.";
+            await write(result);
+            continue;
+          }
+          job = {
+            ...result,
+            paper: {
+              id: paper.id,
+              revision: paper.revision,
+              file: paper.file,
+              rubric: paper.rubric || null,
+            },
+          };
+          break;
+        }
+      }
+      res.json({ job });
+    }),
+  );
+  router.post(
+    "/worker/jobs/:id/heartbeat",
+    asyncRoute(async (req, res) => {
+      const worker = await workerAuth(req);
+      await transaction(C.id(req.params.id), (old) => {
+        if (
+          !old ||
+          old.status !== "reviewing" ||
+          old.workerId !== worker.id ||
+          old.claim !== req.body.claim
+        )
+          C.fail("Review job changed.", 409);
+        old.leaseUntil = Date.now() + 10 * 60000;
+        return old;
+      });
+      res.json({ ok: true });
+    }),
+  );
+  router.post(
+    "/worker/jobs/:id/file",
+    asyncRoute(async (req, res) => {
+      const worker = await workerAuth(req),
+        r = await claimed(req, worker);
+      let file;
+      if (req.body.paper === true) {
+        const p = await read(r.paperId);
+        if (p?.revision !== r.paperRevision)
+          C.fail("Question paper changed.", 409);
+        file = p.file;
+      } else {
+        if (!Number.isInteger(req.body.page)) C.fail("Invalid page.");
+        file = r.pages[req.body.page];
+      }
+      if (!file) C.fail("Page not found.", 404);
+      sendFile(res, await bytes(file), file.type);
+    }),
+  );
+  router.post(
+    "/worker/jobs/:id/rubric",
+    asyncRoute(async (req, res) => {
+      const worker = await workerAuth(req),
+        r = await claimed(req, worker),
+        rubric = C.validateRubric(req.body.rubric);
+      let actual;
+      await transaction(r.paperId, (old) => {
+        if (!old || old.revision !== r.paperRevision)
+          C.fail("Question paper changed.", 409);
+        actual = old.rubric || rubric;
+        old.rubric = actual;
+        return old;
+      });
+      res.json({ rubric: actual });
+    }),
+  );
+  router.post(
+    "/worker/jobs/:id/complete",
+    asyncRoute(async (req, res) => {
+      const worker = await workerAuth(req),
+        r = await claimed(req, worker),
+        paper = await read(r.paperId);
+      if (!paper || paper.revision !== r.paperRevision || !paper.rubric)
+        C.fail("Question paper changed or marking criteria are missing.", 409);
+      const report = C.validateReport(
+        req.body.report,
+        paper.rubric,
+        r.pages.length,
+      );
+      await transaction(r.id, (old) => {
+        if (
+          !old ||
+          old.revision !== r.revision ||
+          old.claim !== r.claim ||
+          old.status !== "reviewing"
+        )
+          C.fail("Submission changed during review.", 409);
+        old.report = report;
+        old.model = C.text(req.body.model, 120);
+        old.reviewedAt = Date.now();
+        old.updatedAt = Date.now();
+        old.status = "completed";
+        delete old.failure;
+        delete old.claim;
+        delete old.leaseUntil;
+        return old;
+      });
+      res.json({ ok: true });
+    }),
+  );
+  router.post(
+    "/worker/jobs/:id/fail",
+    asyncRoute(async (req, res) => {
+      const worker = await workerAuth(req),
+        r = await claimed(req, worker);
+      await transaction(r.id, (old) => {
+        if (old?.claim !== r.claim) C.fail("Submission changed.", 409);
+        old.status = "failed";
+        old.failure = C.text(req.body.message, 500);
+        old.updatedAt = Date.now();
+        delete old.claim;
+        delete old.leaseUntil;
+        return old;
+      });
+      res.json({ ok: true });
+    }),
+  );
+
+  router.use(auth);
+  router.get(
+    "/session",
+    asyncRoute(async (req, res) => {
+      let workers = [];
+      if (C.isInCharge(req.user)) {
+        const s = await records.where("kind", "==", "worker").get();
+        workers = s.docs
+          .map(decode)
+          .filter(
+            (r) =>
+              r?.kind === "worker" && !r.revoked && r.expiresAt > Date.now(),
+          )
+          .map((r) => ({ lastSeen: r.lastSeen, expiresAt: r.expiresAt }));
+      }
+      res.json({
+        inCharge: C.isInCharge(req.user),
+        email: req.user.email,
+        workerOnline: workers.some((w) => w.lastSeen > Date.now() - 45000),
+        workers,
+      });
+    }),
+  );
+  router.post(
+    "/pair",
+    asyncRoute(async (req, res) => {
+      owner(req);
+      const code = random();
+      await write({
+        id: "pair_" + digest(code),
+        kind: "pair",
+        ownerUid: req.user.uid,
+        expiresAt: Date.now() + 10 * 60000,
+        used: false,
+      });
+      res.json({ code, expiresIn: 600 });
+    }),
+  );
+  router.post(
+    "/workers/revoke",
+    asyncRoute(async (req, res) => {
+      owner(req);
+      const s = await records.where("kind", "==", "worker").get();
+      for (const doc of s.docs) {
+        const w = decode(doc);
+        if (w?.kind === "worker" && w.ownerUid === req.user.uid) {
+          w.revoked = true;
+          await write(w);
+        }
+      }
+      res.json({ ok: true });
+    }),
+  );
+  router.get(
+    "/catalog",
+    asyncRoute(async (req, res) => {
+      const year = C.id(req.query.year),
+        yearRef = db.collection("years").doc(year),
+        classSnap = await yearRef.collection("classes").get();
+      const classes = classSnap.docs
+        .map((d) => ({ id: d.id, name: d.data().name || d.id }))
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { numeric: true }),
+        );
+      let sections = [],
+        students = [],
+        exams = [];
+      if (req.query.classId) {
+        const classId = C.id(req.query.classId);
+        if (!classes.some((c) => c.id === classId)) C.fail("Class not found.");
+        const s = await yearRef
+          .collection("classes")
+          .doc(classId)
+          .collection("sections")
+          .get();
+        sections = s.docs.map((d) => ({
+          id: d.id,
+          name: d.data().name || d.id,
+        }));
+        if (req.query.sectionId) {
+          const sectionId = C.id(req.query.sectionId),
+            cat = await catalog({ year, classId, sectionId });
+          exams = cat.exams.map((e) => ({
+            id: e.id,
+            name: e.name || e.id,
+            subjects: C.subjects(e),
+          }));
+          const rows = await cat.sectionRef.collection("students").get();
+          students = rows.docs
+            .filter((d) => !d.data().isDeleted)
+            .map((d) => ({
+              id: d.id,
+              name: d.data().name || "",
+              roll: String(d.data().roll ?? ""),
+            }))
+            .sort((a, b) =>
+              a.roll.localeCompare(b.roll, undefined, { numeric: true }),
+            );
+        }
+      }
+      res.json({ classes, sections, students, exams });
+    }),
+  );
+  router.get(
+    "/submissions",
+    asyncRoute(async (req, res) => {
+      const s = await (
+        C.isInCharge(req.user)
+          ? records.where("kind", "==", "script")
+          : records.where("ownerUid", "==", req.user.uid)
+      ).get();
+      const rows = [];
+      for (const doc of s.docs) {
+        const r = decode(doc);
+        if (!r || r.kind !== "script" || !C.canRead(req.user, r)) continue;
+        if (
+          ["year", "classId", "sectionId", "examId", "subject"].some(
+            (k) => req.query[k] && r.context[k] !== req.query[k],
+          )
+        )
+          continue;
+        let displayStatus = r.status;
+        if (r.status === "pending" && !(await paperFor(r.context)))
+          displayStatus = "awaiting_paper";
+        if (req.query.status && displayStatus !== req.query.status) continue;
+        rows.push({
+          ...r,
+          displayStatus,
+          claim: undefined,
+          workerId: undefined,
+        });
+      }
+      res.json({ submissions: rows.sort((a, b) => b.updatedAt - a.updatedAt) });
+    }),
+  );
+  router.get(
+    "/paper",
+    asyncRoute(async (req, res) => {
+      const c = await validatedContext(req.query);
+      if (req.query.shared === "true") owner(req);
+      const paper =
+        req.query.shared === "true"
+          ? await read(C.key("paper", { ...c, sectionId: "*" }))
+          : await paperFor(c);
+      res.json({
+        paper: paper
+          ? {
+              id: paper.id,
+              revision: paper.revision,
+              name: paper.file.name,
+              shared: paper.context.sectionId === "*",
+              updatedAt: paper.updatedAt,
+            }
+          : null,
+      });
+    }),
+  );
+  router.post(
+    "/paper",
+    paperUpload.single("paper"),
+    asyncRoute(async (req, res) => {
+      owner(req);
+      const c = await validatedContext(JSON.parse(req.body.context || "{}")),
+        type = C.checkFile(req.file, true);
+      if (req.body.shared === "true") c.sectionId = "*";
+      const paperId = C.key("paper", c),
+        previous = await read(paperId);
+      expectedRevision(req.body.replaceRevision, previous);
+      const file = await saveFile(req.file, type);
+      try {
+        await transaction(paperId, (old, tx) => {
+          expectedRevision(req.body.replaceRevision, old);
+          if (old) {
+            const history = {
+              ...old,
+              id: paperId + "_v" + old.revision,
+              kind: "paper_history",
+            };
+            tx.set(records.doc(history.id), encode(history));
+          }
+          return {
+            id: paperId,
+            kind: "paper",
+            context: c,
+            ownerUid: req.user.uid,
+            revision: (old?.revision || 0) + 1,
+            file,
+            updatedAt: Date.now(),
+          };
+        });
+      } catch (e) {
+        await removeFiles([file]);
+        throw e;
+      }
+      res.json({ ok: true });
+    }),
+  );
+  router.get(
+    "/paper/:id/file",
+    asyncRoute(async (req, res) => {
+      owner(req);
+      const p = await read(C.id(req.params.id));
+      if (!p || p.kind !== "paper") C.fail("Question paper not found.", 404);
+      sendFile(res, await bytes(p.file), p.file.type);
+    }),
+  );
+  router.post(
+    "/submissions",
+    pageUpload.array("pages", 30),
+    asyncRoute(async (req, res) => {
+      const c = await validatedContext(
+          JSON.parse(req.body.context || "{}"),
+          true,
+        ),
+        scriptId = C.key("script", c),
+        old = await read(scriptId);
+      if (old && !C.canRead(req.user, old))
+        C.fail(
+          "This student’s script was submitted by another teacher. Contact the Academic In-charge.",
+          403,
+        );
+      expectedRevision(req.body.replaceRevision, old);
+      if (old && ["queued", "reviewing"].includes(old.status))
+        C.fail("This script is being reviewed. Please wait.", 409);
+      const files = req.files || [];
+      if (!files.length || files.length > 30)
+        C.fail("Upload between 1 and 30 answer pages.");
+      if (files.reduce((s, f) => s + f.buffer.length, 0) > 60 * 1024 * 1024)
+        C.fail("Answer images together must be smaller than 60 MB.");
+      const types = files.map((f) => C.checkFile(f));
+      const pages = [];
+      try {
+        for (let i = 0; i < files.length; i++)
+          pages.push(await saveFile(files[i], types[i]));
+        await transaction(scriptId, (previous, tx) => {
+          expectedRevision(req.body.replaceRevision, previous);
+          if (
+            previous &&
+            (!C.canRead(req.user, previous) ||
+              ["queued", "reviewing"].includes(previous.status))
+          )
+            C.fail("Submission changed. Refresh before replacing it.", 409);
+          if (previous) {
+            const history = {
+              ...previous,
+              id: scriptId + "_v" + previous.revision,
+              kind: "script_history",
+            };
+            tx.set(records.doc(history.id), encode(history));
+          }
+          return {
+            id: scriptId,
+            kind: "script",
+            context: c,
+            ownerUid: previous?.ownerUid || req.user.uid,
+            submittedBy: req.user.email,
+            revision: (previous?.revision || 0) + 1,
+            pages,
+            status: "pending",
+            submittedAt: Date.now(),
+            updatedAt: Date.now(),
+            note: "",
+          };
+        });
+      } catch (e) {
+        await removeFiles(pages);
+        throw e;
+      }
+      res.status(201).json({ ok: true, id: scriptId });
+    }),
+  );
+  router.get(
+    "/submissions/:id",
+    asyncRoute(async (req, res) => {
+      const { claim, workerId, ...submission } = await getScript(req);
+      res.json({ submission });
+    }),
+  );
+  router.get(
+    "/submissions/:id/pages/:page",
+    asyncRoute(async (req, res) => {
+      const r = await getScript(req),
+        n = Number(req.params.page);
+      if (!Number.isInteger(n) || !r.pages[n]) C.fail("Page not found.", 404);
+      sendFile(res, await bytes(r.pages[n]), r.pages[n].type);
+    }),
+  );
+  router.get(
+    "/submissions/:id/history",
+    asyncRoute(async (req, res) => {
+      const current = await getScript(req),
+        s = await records.where("kind", "==", "script_history").get();
+      res.json({
+        versions: s.docs
+          .map(decode)
+          .filter(
+            (r) =>
+              r?.kind === "script_history" &&
+              r.id.startsWith(current.id + "_v") &&
+              C.canRead(req.user, r),
+          )
+          .map((r) => ({
+            revision: r.revision,
+            submittedAt: r.submittedAt,
+            status: r.status,
+            report: r.report || null,
+          }))
+          .sort((a, b) => b.revision - a.revision),
+      });
+    }),
+  );
+  router.post(
+    "/submissions/:id/review",
+    asyncRoute(async (req, res) => {
+      owner(req);
+      const r = await getScript(req),
+        paper = await paperFor(r.context);
+      if (!paper) C.fail("Upload the matching question-paper PDF first.", 409);
+      const s = await records.where("kind", "==", "worker").get();
+      if (
+        !s.docs
+          .map(decode)
+          .some(
+            (w) =>
+              w?.kind === "worker" &&
+              !w.revoked &&
+              w.expiresAt > Date.now() &&
+              w.lastSeen > Date.now() - 45000,
+          )
+      )
+        C.fail(
+          "Connect the Academic In-charge’s review computer first. No AI review has started.",
+          503,
+        );
+      await transaction(r.id, (old) => {
+        if (!old || old.revision !== Number(req.body.revision))
+          C.fail("Submission changed. Refresh first.", 409);
+        if (["queued", "reviewing", "completed"].includes(old.status))
+          C.fail(
+            "This version is already queued, being reviewed or completed.",
+            409,
+          );
+        old.status = "queued";
+        old.paperId = paper.id;
+        old.paperRevision = paper.revision;
+        old.attempts = 0;
+        old.updatedAt = Date.now();
+        delete old.failure;
+        return old;
+      });
+      res.json({ ok: true });
+    }),
+  );
+  router.post(
+    "/submissions/:id/clearer-images",
+    asyncRoute(async (req, res) => {
+      owner(req);
+      const r = await getScript(req);
+      await transaction(r.id, (old) => {
+        if (
+          !old ||
+          old.revision !== Number(req.body.revision) ||
+          ["queued", "reviewing"].includes(old.status)
+        )
+          C.fail("Submission changed or is being reviewed.", 409);
+        old.note = C.text(req.body.note, 1000);
+        old.status = "needs_images";
+        old.updatedAt = Date.now();
+        return old;
+      });
+      res.json({ ok: true });
+    }),
+  );
+  router.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    let status = err.status || 500,
+      message =
+        status < 500
+          ? err.message
+          : "Review service could not complete the request. Please retry.";
+    if (err.code === "LIMIT_FILE_SIZE") {
+      status = 400;
+      message = "A file exceeds the upload size limit.";
+    } else if (err instanceof multer.MulterError) {
+      status = 400;
+      message = "Too many files or an invalid upload.";
+    } else if (err instanceof SyntaxError) {
+      status = 400;
+      message = "Invalid request data.";
+    } else if (err.status === 503) message = err.message;
+    if (status >= 500)
+      console.error("Descriptive review request failed:", err.code || err.name);
+    res.status(status).json({ error: message });
+  });
+  return router;
+};
