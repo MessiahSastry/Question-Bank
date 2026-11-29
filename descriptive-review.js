@@ -113,12 +113,136 @@
       }
     };
   }
+  // Keep native selects as the data source; render the same custom menus as OMR.
+  const dropdowns = new Map();
+  function closeDropdowns(except) {
+    for (const d of dropdowns.values()) if (d !== except) d.close();
+  }
+  function mountDropdowns() {
+    if (!$("reviewSchoolHeader")) return;
+    for (const select of document.querySelectorAll("main select")) {
+      const label = document.querySelector('label[for="' + select.id + '"]');
+      const host = document.createElement("div");
+      host.className = "cdrop";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "cdrop-btn";
+      button.id = select.id + "-trigger";
+      button.setAttribute("aria-haspopup", "listbox");
+      button.setAttribute("aria-expanded", "false");
+      button.setAttribute("aria-label", label?.textContent.trim() || select.id);
+      const caption = document.createElement("span");
+      caption.className = "cdrop-text";
+      const arrow = document.createElement("span");
+      arrow.className = "cdrop-chevron";
+      arrow.setAttribute("aria-hidden", "true");
+      button.append(caption, arrow);
+      const list = document.createElement("div");
+      list.className = "cdrop-list";
+      list.id = select.id + "-list";
+      list.setAttribute("role", "listbox");
+      list.setAttribute("aria-label", label?.textContent.trim() || select.id);
+      button.setAttribute("aria-controls", list.id);
+      host.append(button, list);
+      select.after(host);
+      select.classList.add("native-select-hidden");
+      if (label) label.htmlFor = button.id;
+      let signature = "";
+      const d = {
+        close(focus = false) {
+          host.classList.remove("open");
+          button.setAttribute("aria-expanded", "false");
+          if (focus && !button.disabled) button.focus();
+        },
+        sync() {
+          const key = JSON.stringify([select.disabled, select.selectedIndex,
+            [...select.options].map(o => [o.value, o.textContent, o.disabled])]);
+          if (key === signature) return;
+          signature = key;
+          this.close();
+          button.disabled = select.disabled;
+          const chosen = select.selectedOptions[0];
+          caption.textContent = chosen?.textContent || select.options[0]?.textContent || "—";
+          button.setAttribute("aria-label", (label?.textContent.trim() || select.id) + ": " + caption.textContent);
+          list.replaceChildren();
+          for (const [i, option] of [...select.options].entries()) {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.className = "cdrop-item";
+            item.setAttribute("role", "option");
+            item.setAttribute("aria-selected", String(option.selected));
+            item.disabled = option.disabled;
+            item.tabIndex = -1;
+            if (option.selected) item.classList.add("selected");
+            const name = document.createElement("span");
+            name.textContent = option.textContent;
+            const check = document.createElement("span");
+            check.className = "cdrop-check";
+            check.textContent = "✓";
+            check.setAttribute("aria-hidden", "true");
+            item.append(name, check);
+            item.onclick = () => {
+              if (select.disabled || option.disabled) return;
+              select.selectedIndex = i;
+              d.sync();
+              d.close(true);
+              select.dispatchEvent(new Event("change", { bubbles: true }));
+            };
+            list.append(item);
+          }
+        },
+      };
+      dropdowns.set(select.id, d);
+      const items = () => [...list.querySelectorAll("button:not(:disabled)")];
+      function open(last = false) {
+        if (button.disabled) return;
+        closeDropdowns(d);
+        host.classList.add("open");
+        button.setAttribute("aria-expanded", "true");
+        const rows = items();
+        (last ? rows.at(-1) : rows.find(r => r.classList.contains("selected")) || rows[0])?.focus();
+      }
+      button.onclick = () => host.classList.contains("open") ? d.close() : open();
+      button.onkeydown = e => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          open(e.key === "ArrowUp");
+        }
+      };
+      host.addEventListener("keydown", e => {
+        if (!host.classList.contains("open")) return;
+        const rows = items(), i = rows.indexOf(document.activeElement);
+        if (e.key === "Escape") { e.preventDefault(); d.close(true); }
+        else if (e.key === "Tab") { d.close(true); }
+        else if (e.target !== button && ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+          e.preventDefault();
+          const n = e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 :
+            Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+          rows[n]?.focus();
+        }
+      });
+      host.addEventListener("focusout", e => {
+        if (e.relatedTarget && !host.contains(e.relatedTarget)) d.close();
+      });
+      select.addEventListener("change", () => d.sync());
+      d.sync();
+    }
+    document.addEventListener("click", e => {
+      if (!e.target.closest(".cdrop")) closeDropdowns();
+    });
+  }
+  function syncDropdowns() {
+    for (const d of dropdowns.values()) d.sync();
+    const year = $("header-year");
+    if (year) year.textContent = $("year").value.trim();
+  }
   function options(id, rows, label, selected = "") {
     const el = $(id);
     el.replaceChildren(new Option(label, ""));
     for (const row of rows) el.add(new Option(row.name || row.id, row.id));
     el.value = selected;
     el.disabled = S.busy || !rows.length;
+    dropdowns.get(id)?.sync();
   }
   function controls() {
     $("submitBtn").disabled =
@@ -137,6 +261,7 @@
       "studentId",
     ])
       $(id).disabled = S.busy || (id !== "year" && $(id).options.length < 2);
+    syncDropdowns();
   }
   function clearPages() {
     for (const p of S.pages) URL.revokeObjectURL(p.url);
@@ -235,11 +360,9 @@
   async function loadPaper() {
     S.paper = null;
     $("viewPaperBtn").hidden = true;
-    if (!ready()) {
-      $("paperInfo").textContent =
-        "Select an exam and subject to check the question paper.";
-      return;
-    }
+    $("paperInfo").hidden = true;
+    $("paperInfo").textContent = "";
+    if (!ready()) return;
     const c = ctx(),
       result = await request("/paper?" + new URLSearchParams(c));
     if (identity(c) !== identity(ctx())) return;
@@ -252,7 +375,8 @@
         (result.paper.shared
           ? " · Shared across this class"
           : " · This section")
-      : "Question paper not uploaded yet. You can submit answer scripts now; they will wait for the Academic In-charge’s PDF.";
+      : "Awaiting question paper";
+    $("paperInfo").hidden = false;
     $("viewPaperBtn").hidden = !S.inCharge || !result.paper;
   }
   async function imagePage(file) {
@@ -304,9 +428,7 @@
     try {
       for (const file of files) S.pages.push(await imagePage(file));
       renderPages();
-      notify(
-        "Check that all pages belong to the selected student and are in reading order.",
-      );
+      $("message").hidden = true;
     } finally {
       S.busy = false;
       renderPages();
@@ -729,6 +851,8 @@
       params.get("year") ||
       localStorage.getItem("sp_selectedYear") ||
       startYear + "-" + String(startYear + 1).slice(-2);
+    mountDropdowns();
+    syncDropdowns();
     firebase.auth().onAuthStateChanged(
       run(async (user) => {
         if (!user) {
@@ -738,9 +862,7 @@
         S.user = user;
         await session();
         await loadCatalog("year", true);
-        notify(
-          "Select the exam, subject and student, then upload the corrected answer pages.",
-        );
+        $("message").hidden = true;
       }),
     );
     function restore() {
