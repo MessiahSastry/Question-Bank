@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const API =
-    "https://question-bank-lqsu.onrender.com/api/v1/descriptive-reviews";
+    "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/descriptive-reviews";
   const $ = (id) => document.getElementById(id),
     params = new URLSearchParams(location.search);
   const S = {
@@ -375,6 +375,13 @@
     controls();
     const c = ctx();
     try {
+      if (
+        S.pages.reduce((sum, page) => sum + page.blob.size, 0) >
+        28 * 1024 * 1024
+      )
+        throw Error(
+          "These answer images exceed 28 MB after processing. Please use smaller page photos.",
+        );
       const data = await request(
           "/submissions?" +
             new URLSearchParams({

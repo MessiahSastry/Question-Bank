@@ -1,0 +1,43 @@
+name: Deploy descriptive review service
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'descriptive-review-functions/**'
+      - 'descriptive-review/**'
+      - '.github/workflows/firebase-functions-descriptive-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy-review-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Use the existing school Firebase deployment identity
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STPATRICKS_QUESTIONBANK }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Prepare the isolated service
+        run: |
+          cp descriptive-review/core.cjs descriptive-review-functions/core.cjs
+          cp descriptive-review/router.cjs descriptive-review-functions/router.cjs
+          npm --prefix descriptive-review-functions ci --ignore-scripts --no-audit --no-fund
+          npm --prefix descriptive-review-functions run check
+      - name: Create the private review encryption key once
+        run: |
+          gcloud services enable secretmanager.googleapis.com --project stpatricks-questionbank --quiet
+          if ! gcloud secrets describe CAMPUS_DESCRIPTIVE_REVIEW_KEY --project stpatricks-questionbank --quiet >/dev/null 2>&1; then
+            node - <<'NODE'
+          const fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path');
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP,'campus-review-encryption-key'),crypto.randomBytes(32).toString('hex'),{mode:0o600});
+          NODE
+            gcloud secrets create CAMPUS_DESCRIPTIVE_REVIEW_KEY --project stpatricks-questionbank --replication-policy=automatic --data-file="$RUNNER_TEMP/campus-review-encryption-key" --quiet
+            rm "$RUNNER_TEMP/campus-review-encryption-key"
+          fi
+      - name: Deploy only the descriptive-review codebase
+        run: npx --yes firebase-tools@latest deploy --config firebase.descriptive-review.json --only functions:descriptive-review --project stpatricks-questionbank --non-interactive

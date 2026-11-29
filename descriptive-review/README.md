@@ -18,15 +18,19 @@ Statuses: Awaiting Question Paper, Pending Review, Queued for Review, Reviewing,
 
 ## Backend deployment
 
-The new HTML/JS is hosted with the existing GitHub Pages site. The authenticated submission service is mounted in the existing Express server at:
+The new HTML/JS is hosted with the existing GitHub Pages site. The authenticated submission service is an isolated Firebase HTTP function in the existing school project, at:
 
-`https://question-bank-lqsu.onrender.com/api/v1/descriptive-reviews`
+`https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/descriptive-reviews`
 
-Deploy the updated root `index.js`, `package.json`, and `descriptive-review/` files to the existing Render service; its ordinary dependency installation installs Multer 2.5.0. No Firebase rules or other application collections are changed. The existing Firebase Admin service account must retain Firestore and Storage access. A request to `/session` without a school bearer token must return **401**, which also confirms the route is deployed. The page reports a missing/unreachable service instead of claiming an upload succeeded.
+The GitHub workflow `firebase-functions-descriptive-review.yml` reuses the existing Firebase deployment identity and deploys only the `descriptive-review` codebase using its separate Firebase configuration. It does not deploy/delete Zoom functions, default functions, Hosting or Firebase client rules. The function uses application-default service credentials and a dedicated Secret Manager encryption key, created only once. Never delete or rotate `CAMPUS_DESCRIPTIVE_REVIEW_KEY` without migrating the encrypted records first.
 
-The bucket is `stpatricks-questionbank.firebasestorage.app`. Metadata is in `campusDescriptiveReviewsV1`; media uses `descriptive-review/v1/`. Records and media are AES-256-GCM encrypted with storage identity as authenticated data. Media never receives a public Firebase download token. Downloads go through the authenticated server, even if existing general Firebase client rules are permissive. Do not add broad public rules for this feature.
+The old Render service was suspended when this feature was published, so it is not used by the page or review computer. The root Express router remains available as an optional alternative deployment. It does not require an OpenAI API key.
 
-Set a stable private `DESCRIPTIVE_REVIEW_ENCRYPTION_KEY` in Render for long-term installations. Without that variable, the existing Firebase service-account private key supplies the encryption secret, allowing initial deployment without another credential. **Preserve the same encryption secret when rotating the Firebase service-account key** or stored files cannot be decrypted. Never publish either value. The service's existing credentials are not copied into HTML.
+A request to `/session` without a school bearer token must return **401**, which confirms the Firebase route is deployed. Signed-in school accounts are still required for every teacher or in-charge request.
+
+The bucket is `stpatricks-questionbank.firebasestorage.app`. Metadata is in `campusDescriptiveReviewsV1`; media uses `descriptive-review/v1/`. Records and media are AES-256-GCM encrypted with storage identity as authenticated data. Media never receives a public Firebase download token. Downloads go through the authenticated server, even if existing general Firebase client rules are permissive. Do not add broad public rules for this feature. Image uploads are limited to 28 MB per submission to fit the function request limit; each PDF is limited to 20 MB.
+
+Cloud hosting, storage and invocation charges follow the existing Firebase project’s billing. There is no paid OpenAI API-key fallback.
 
 ## ChatGPT Plus connection
 

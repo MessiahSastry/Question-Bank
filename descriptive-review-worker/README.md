@@ -22,7 +22,7 @@ If OpenAI does not authorise this client/account for plan usage, setup stops and
 
 Run `npm --prefix descriptive-review-worker start` again. Existing authorised sessions refresh automatically where allowed. The program stops processing if authorisation expires or is revoked. Pair again when the 30-day school pairing expires or after you disconnect it. Use the companion’s saved-account menu to select a different ChatGPT account; account credentials and client IDs remain separate.
 
-The default connection is to the existing school Render service. Deploy the updated backend first, as described in [the feature setup](../descriptive-review/README.md).
+The default connection is to the isolated descriptive-review function in the existing school Firebase project. Its deployment workflow and private encryption key are described in [the feature setup](../descriptive-review/README.md).
 
 ## Security and storage
 

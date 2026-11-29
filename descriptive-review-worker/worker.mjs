@@ -12,7 +12,7 @@ import {
 } from "./chatgpt.mjs";
 import { reviewJob } from "./review.mjs";
 const BASE =
-  "https://question-bank-lqsu.onrender.com/api/v1/descriptive-reviews";
+  "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/descriptive-reviews";
 const PORT = Number(process.env.CAMPUS_REVIEW_PORT || 14551),
   ORIGIN = "http://127.0.0.1:" + PORT;
 const DIR =

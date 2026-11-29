@@ -674,8 +674,8 @@ module.exports = function createReviewRouter({
       const files = req.files || [];
       if (!files.length || files.length > 30)
         C.fail("Upload between 1 and 30 answer pages.");
-      if (files.reduce((s, f) => s + f.buffer.length, 0) > 60 * 1024 * 1024)
-        C.fail("Answer images together must be smaller than 60 MB.");
+      if (files.reduce((s, f) => s + f.buffer.length, 0) > 28 * 1024 * 1024)
+        C.fail("Answer images together must be smaller than 28 MB.");
       const types = files.map((f) => C.checkFile(f));
       const pages = [];
       try {
