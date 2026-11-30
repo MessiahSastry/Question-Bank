@@ -257,6 +257,33 @@
     $("cameraBtn").disabled = $("galleryBtn").disabled;
     $("uploadPaperBtn").disabled =
       S.busy || !S.inCharge || !ready() || !$("questionPaper").files.length;
+    const paperStatus = $("paperUploadStatus");
+    if (!S.busy && S.inCharge && $("questionPaper").files.length) {
+      const missing = [
+        ["year", "academic year"],
+        ["classId", "class"],
+        ["sectionId", "section"],
+        ["examId", "saved exam"],
+        ["subject", "subject"],
+      ]
+        .filter(([id]) => !$(id).value.trim())
+        .map(([, label]) => label);
+      if (missing.length) {
+        notify(
+          "Upload has not started. In Paper details above, select: " +
+            missing.join(", ") + ".",
+          "error",
+          "paperUploadStatus",
+        );
+        paperStatus.dataset.missingFields = "true";
+      } else if (paperStatus.dataset.missingFields) {
+        paperStatus.hidden = true;
+        delete paperStatus.dataset.missingFields;
+      }
+    } else if (!$("questionPaper").files.length && paperStatus.dataset.missingFields) {
+      paperStatus.hidden = true;
+      delete paperStatus.dataset.missingFields;
+    }
     for (const id of [
       "year",
       "classId",
