@@ -197,7 +197,7 @@ module.exports = function createReviewRouter({
     if (script.report && script.paperId && !matchesPaper(script, paper)) {
       const original = await read(script.paperId);
       if (original?.archivedAt) {
-        return { paperArchived: true, paperOutdated: false, displayStatus: script.status };
+        return { paperArchived: true, paperOutdated: script.paperRevision !== original.revision, displayStatus: script.status };
       }
     }
     return { ...paperState(script, paper), paperArchived: false };
@@ -1013,6 +1013,7 @@ module.exports = function createReviewRouter({
         if (!old || old.revision !== Number(req.body.revision))
           C.fail("Submission changed. Refresh first.", 409);
         const latest = await paperFor(old.context, tx);
+        if (old.report && old.paperId && decode(await tx.get(records.doc(old.paperId)))?.archivedAt) C.fail("This set is archived. Its completed report is preserved.", 409);
         if (!latest) C.fail("Upload the matching question-paper PDF first.", 409);
         if (selectedWorker) {
           const latestSettings = decode(await tx.get(records.doc(SETTINGS_ID)));

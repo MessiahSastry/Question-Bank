@@ -726,6 +726,17 @@ test("authenticated submission, owner controls, replacement history and complete
     (await call("/submissions", "owner")).value.submissions.length,
     3,
   );
+  const extraSet = { ...teacherPaperContext, paperSet: "3" };
+  assert.equal((await call("/paper", "teacher", paper(extraSet))).status, 200);
+  const extraPaper = (await call("/paper?" + new URLSearchParams(extraSet))).value.paper;
+  const pendingScript = (await call("/submissions")).value.submissions.find(r => r.context.subject === "English 2");
+  assert.equal((await call("/paper/" + setList[0].id + "/delete", "teacher", { revision: 3 })).status, 409);
+  assert.equal((await call("/submissions/" + pendingScript.id + "/paper-set", "teacher", { revision: pendingScript.revision, paperSet: "3" })).status, 200);
+  const reassigned = (await call("/submissions/" + pendingScript.id)).value.submission;
+  assert.equal(reassigned.context.paperSet, "3");
+  assert.deepEqual(reassigned.pages, pendingScript.pages);
+  assert.equal((await call("/paper/" + setList[0].id + "/delete", "teacher", { revision: 3 })).status, 200);
+  assert.equal((await call("/paper/" + extraPaper.id + "/delete", "teacher", { revision: 1 })).status, 409);
   let releaseLookup, enteredLookup;
   const entered = new Promise((resolve) => {
     enteredLookup = resolve;

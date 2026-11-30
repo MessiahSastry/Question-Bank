@@ -276,7 +276,7 @@
       S.busy || !S.user || !ready() || S.paperLoading || S.paperScope !== scope(ctx()) || !$("managePaperSet").value || !$("questionPaper").files.length || (!S.inCharge && managedPaper() && !managedPaper().shared && managedPaper().canReplace === false);
     $("studentPaperSet").disabled = S.busy || S.paperLoading || S.papers.length < 2;
     $("managePaperSet").disabled = S.busy || S.paperLoading || !ready() || S.paperScope !== scope(ctx());
-    $("deletePaperBtn").disabled = S.busy || S.paperLoading || S.paperScope !== scope(ctx()) || !managedPaper()?.canDelete;
+    $("deletePaperBtn").disabled = S.busy || !!S.pages.length || S.paperLoading || S.paperScope !== scope(ctx()) || !managedPaper()?.canDelete;
     const paperStatus = $("paperUploadStatus");
     if (!S.busy && S.user && $("questionPaper").files.length) {
       const missing = [
@@ -431,12 +431,14 @@
     const existing = S.submissions.find(r => identity(r.context) === identity(ctx()));
     const previous = preserve ? ctx().paperSet : "";
     const rows = S.papers.map(p => ({ id: setOf(p), name: setLabel(p) + " · " + p.name }));
-    const chosen = rows.length < 2 ? (rows[0]?.id || "1")
+    const lostSelection = S.pages.length && previous && !rows.some(p => p.id === previous);
+    const chosen = lostSelection ? "" : rows.length < 2 ? (rows[0]?.id || "1")
       : rows.some(p => p.id === previous) ? previous
       : existing && rows.some(p => p.id === setOf(existing.context)) ? setOf(existing.context) : "";
     options("studentPaperSet", rows.length ? rows : [{ id: "1", name: "Set 1" }], "Select question paper set", chosen);
-    $("studentPaperSetField").hidden = rows.length < 2;
+    $("studentPaperSetField").hidden = rows.length < 2 && !lostSelection;
     showStudentPaper();
+    if (lostSelection) notify("The selected question paper set is no longer available. Clear the selected images and choose the correct set.", "error");
   }
   async function loadPaper() {
     const generation = ++S.paperRequest, c = ctx(), key = scope(c), same = key === S.paperScope;
@@ -664,7 +666,7 @@
   }
   async function deletePaper() {
     const paper = managedPaper();
-    if (S.busy || !paper?.canDelete || S.paperScope !== scope(ctx())) return;
+    if (S.busy || S.pages.length || !paper?.canDelete || S.paperScope !== scope(ctx())) return;
     if (!confirm("Delete Question Paper – " + setLabel(paper) + "? " +
       (paper.shared ? "This is a shared class paper. " : "") +
       "Completed reports will be preserved. Unfinished or active reviews must be resolved first.")) return;
@@ -818,7 +820,7 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Completed report preserved.</p>' : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Review marks: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending","failed","needs_images"].includes(r.status) && !r.report ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${r.paperArchived ? "" : `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>`}` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Completed report preserved.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending","failed","needs_images"].includes(r.status) && !r.report ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${r.paperArchived ? "" : `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>`}` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
@@ -989,7 +991,7 @@
       "<p><strong>" + esc(c.studentName) + " · Roll " + esc(c.roll || "—") + "</strong><br>" +
         esc(c.className) + " · " + esc(c.sectionName) + "<br>" + esc(c.examName) + " · " + esc(c.subject) + " · " + esc(setLabel(c)) + "</p>",
       submission.paperArchived ? '<p>Question paper set archived. Original review retained.</p>' : "",
-      submission.paperOutdated ? '<p class="notice error">This report uses an earlier question paper. A fresh review is required for the latest assessment.</p>' : "",
+      submission.paperOutdated ? (submission.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">This report uses an earlier question paper. A fresh review is required for the latest assessment.</p>') : "",
       '<div class="totals"><strong>Review ' + (r.provisional ? "provisional subtotal" : "total") + ": " +
         esc(r.aiTotal ?? r.aiSubtotal) + " / " + esc(r.maxTotal) + "</strong>" +
         (r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : "") + "</div>",
@@ -1175,7 +1177,7 @@
     $("camera").onchange = run(() => addFiles([...$("camera").files]));
     $("pages").onclick = run(pageAction);
     $("submitBtn").onclick = run(submit);
-    $("clearBtn").onclick = clearPages;
+    $("clearBtn").onclick = () => { clearPages(); if (!ctx().paperSet && S.paperScope === scope(ctx())) selectStudentSet(); };
     $("questionPaper").onchange = controls;
     $("uploadPaperBtn").onclick = run(uploadPaper);
     $("deletePaperBtn").onclick = run(deletePaper);
