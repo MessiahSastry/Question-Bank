@@ -540,9 +540,9 @@ module.exports = function createReviewRouter({
         inCharge: C.isInCharge(req.user),
         email: req.user.email,
         workerOnline: activeWorkers.length > 0,
-        models: [...modelMap.values()],
-        defaultModel: activeWorkers.find((w) => w.modelSelectionSupported)?.defaultModel || "",
-        modelSelectionSupported: modelMap.size > 0,
+        models: C.isInCharge(req.user) ? [...modelMap.values()] : [],
+        defaultModel: C.isInCharge(req.user) ? activeWorkers.find((w) => w.modelSelectionSupported)?.defaultModel || "" : "",
+        modelSelectionSupported: C.isInCharge(req.user) && modelMap.size > 0,
         workers: C.isInCharge(req.user)
           ? activeWorkers.map((w) => ({ lastSeen: w.lastSeen, expiresAt: w.expiresAt })) : [],
       });
@@ -854,15 +854,18 @@ module.exports = function createReviewRouter({
       const workers = await onlineWorkers();
       if (!workers.length)
         C.fail(
-          "Connect the Academic In-charge’s review computer first. No AI review has started.",
+          "Connect the Academic In-charge’s review computer first. No review has started.",
           503,
         );
-      const requestedModel = req.body.model ? C.text(req.body.model, 120) : "",
-        selectedWorker = requestedModel ? workers.find((w) =>
-          w.modelSelectionSupported && w.models?.some((m) => m.id === requestedModel),
-        ) : null;
-      if (requestedModel && !selectedWorker)
-        C.fail("That review model is no longer available. Refresh the model list and choose another.", 409);
+      if (Object.hasOwn(req.body, "model"))
+        C.fail("Review settings are managed by the Academic In-charge. Refresh this page and try again.", 403);
+      const selectedWorker = workers.find((w) =>
+        w.modelSelectionSupported && w.defaultModel &&
+        w.models?.some((m) => m.id === w.defaultModel),
+      );
+      if (!selectedWorker)
+        C.fail("The review computer is not ready. Contact the Academic In-charge.", 503);
+      const requestedModel = selectedWorker.defaultModel;
       await transaction(r.id, async (old, tx) => {
         if (old && !C.canRead(req.user, old))
           C.fail("You can only review your own submissions.", 403);
@@ -874,8 +877,9 @@ module.exports = function createReviewRouter({
           const available = decode(await tx.get(records.doc(selectedWorker.id)));
           if (!available || available.revoked || available.ready === false ||
               available.expiresAt < Date.now() || available.lastSeen < Date.now() - 45000 ||
+              available.defaultModel !== requestedModel ||
               !available.models?.some((m) => m.id === requestedModel))
-            C.fail("The selected model or review computer is unavailable. Refresh and try again.", 409);
+            C.fail("Review settings or the review computer have changed. Refresh and try again.", 409);
         }
         if (["queued", "reviewing"].includes(old.status))
           C.fail(

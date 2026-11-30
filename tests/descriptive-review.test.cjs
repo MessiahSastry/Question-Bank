@@ -447,11 +447,13 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/worker/catalog", credential, modelCatalog)).status, 200);
   const teacherSession = (await call("/session", "teacher")).value;
   assert.equal(teacherSession.workerOnline, true);
-  assert.deepEqual(teacherSession.models, modelCatalog.models);
+  assert.deepEqual(teacherSession.models, []);
+  assert.equal(teacherSession.defaultModel, "");
+  assert.deepEqual((await call("/session", "owner")).value.models, modelCatalog.models);
   assert.equal(teacherSession.workers.length, 0);
-  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 1, model: "unknown-model" })).status, 409);
+  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 1, model: "unknown-model" })).status, 403);
   assert.equal(
-    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1, model: "test-model" }))
+    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
       .status,
     200,
   );
@@ -587,10 +589,10 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/worker/catalog", credential, {
     models: [{ id: "test-model-2", name: "Model Two" }], defaultModel: "test-model-2", ready: true,
   })).status, 200);
-  assert.deepEqual((await call("/session")).value.models.map((m) => m.id), ["test-model-2"]);
+  assert.deepEqual((await call("/session", "owner")).value.models.map((m) => m.id), ["test-model-2"]);
   assert.equal((await call("/submissions/" + sid + "/review", "teacher", {
     revision: 1, again: true, model: "test-model",
-  })).status, 409, "Removed models cannot start another review");
+  })).status, 403, "Teachers cannot override the configured model");
   assert.equal((await call("/submissions?status=paper_updated")).value.submissions.length, 1);
   assert.equal((await call("/submissions?status=completed")).value.submissions.length, 0);
   assert.equal(
@@ -604,8 +606,8 @@ test("authenticated submission, owner controls, replacement history and complete
     "A teacher cannot re-review another teacher’s submission",
   );
   const repeated = await Promise.all([
-    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true, model: "test-model-2" }),
-    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true, model: "test-model-2" }),
+    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true }),
+    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true }),
   ]);
   assert.deepEqual(repeated.map((r) => r.status).sort(), [200, 409]);
   const reviewingAgain = (await call("/submissions/" + sid)).value.submission;
@@ -642,7 +644,7 @@ test("authenticated submission, owner controls, replacement history and complete
   );
   assert.equal((await call("/submissions/" + sid)).value.submission.status, "failed");
   assert.equal((await call("/submissions/" + sid + "/history")).value.versions[0].report.aiTotal, 8);
-  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2, model: "test-model-2" })).status, 200);
+  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2 })).status, 200);
   const retryJob = (await call("/worker/poll", credential, {})).value.job;
   const freshReport = structuredClone(report);
   freshReport.questions[0].aiMarks = 2;

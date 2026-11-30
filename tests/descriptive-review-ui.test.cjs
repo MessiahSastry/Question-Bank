@@ -151,8 +151,10 @@ require("node:test")(
           return this;
         },
         from(el) {
-          assert(el.textContent.includes("AI total: 3 / 4"));
+          assert(el.textContent.includes("Review total: 3 / 4"));
           assert(el.textContent.includes("తెలుగు"));
+          assert(!/\bAI\b|ChatGPT|test-model/.test(el.textContent));
+          assert(!/\bAI\b/.test(pdfFilename));
           assert(!el.textContent.includes("Teacher"));
           assert(el.classList.contains("pdf-export"));
           assert(!el.closest("dialog"));
@@ -173,8 +175,8 @@ require("node:test")(
               ? "messiah.sastry@stpatricksschool.com"
               : "teacher@stpatricksschool.com",
             workerOnline: true,
-            models: modelCatalog,
-            defaultModel: modelCatalog[0]?.id || "",
+            models: owner ? modelCatalog : [],
+            defaultModel: owner ? modelCatalog[0]?.id || "" : "",
             modelSelectionSupported: modelCatalog.length > 0,
           };
         else if (p === "/catalog")
@@ -234,8 +236,8 @@ require("node:test")(
               { status: 503 },
             );
           const row = rows.find((r) => r.id === p.split("/")[2]);
-          assert(modelCatalog.some((m) => m.id === JSON.parse(options.body).model));
-          row.requestedModel = JSON.parse(options.body).model;
+          assert(!Object.hasOwn(JSON.parse(options.body), "model"));
+          row.requestedModel = modelCatalog[0]?.id;
           if (JSON.parse(options.body).again) {
             assert.equal(row.status, "completed");
             history.push(structuredClone(row));
@@ -315,7 +317,7 @@ require("node:test")(
       assert(w.document.querySelector('[data-action="report"]').textContent.includes("Earlier"));
       w.document.querySelector("[data-action=report]").click();
       assert($("reportDialog").open);
-      assert($("reportContent").textContent.includes("AI total: 3 / 4"));
+      assert($("reportContent").textContent.includes("Review total: 3 / 4"));
       assert(!$("reportContent").textContent.includes("Teacher"));
       assert(!$("reportContent").textContent.includes("Correction review"));
       assert($("reportContent").textContent.includes("earlier question paper"));
@@ -329,7 +331,7 @@ require("node:test")(
       $("combinedBtn").click();
       assert(
         $("reportContent").textContent.includes(
-          "Combined AI Descriptive Review",
+          "Combined Descriptive Review",
         ),
       );
       $("reportDialog").close();
@@ -352,11 +354,8 @@ require("node:test")(
       assert.equal(pending.status, "pending");
       reviewButton().click();
       await wait(() => $("modelDialog").open);
-      modelCatalog = [{ id: "model-two", name: "Model Two" }, { id: "model-three", name: "New Model Three" }];
-      $("refreshModelsBtn").click();
-      await wait(() => [...$("reviewModel").options].some((o) => o.value === "model-three"));
-      assert(![...$("reviewModel").options].some((o) => o.value === "model-one"));
-      select("reviewModel", "model-three");
+      assert.equal($("reviewModel"), null, "No per-review model selector");
+      modelCatalog = [{ id: "model-three", name: "New Model Three" }, { id: "model-two", name: "Model Two" }];
       $("startReviewBtn").click();
       await wait(() =>
         $("modelError").textContent.includes("Connect the review computer"),
@@ -367,18 +366,19 @@ require("node:test")(
       await wait(() => $("confirmationDialog").open && !reviewButton());
       assert.equal(pending.requestedModel, "model-three");
       assert(!$("modelDialog").open);
-      assert.equal($("confirmationTitle").textContent, "Sent for AI review");
+      assert.equal($("confirmationTitle").textContent, "Sent for review");
       assert.equal(pending.status, "queued");
       assert($("stats").textContent.includes("In progress: 1"));
       w.document.querySelector('[data-close="confirmationDialog"]').click();
       w.document.querySelector('[data-action="review-again"][data-id="script_1"]').click();
       await wait(() => $("modelDialog").open);
-      select("reviewModel", "model-two");
+      modelCatalog = [{ id: "model-two", name: "Model Two" }];
       $("startReviewBtn").click();
       await wait(() => $("confirmationDialog").open && rows[0].revision === 2 &&
         !w.document.querySelector('[data-action="review-again"]'));
-      assert.equal($("confirmationTitle").textContent, "Sent for AI review again");
+      assert.equal($("confirmationTitle").textContent, "Sent for review again");
       assert.equal(rows[0].report, undefined);
+      assert.equal(rows[0].requestedModel, "model-two");
       w.document.querySelector('[data-close="confirmationDialog"]').click();
       await wait(() => w.document.querySelector('[data-action="history"][data-id="script_1"]'));
       w.document.querySelector('[data-action="history"][data-id="script_1"]').click();
@@ -386,7 +386,7 @@ require("node:test")(
       w.document.querySelector('[data-history-report="0"]').click();
       assert(!$("historyDialog").open);
       assert($("reportDialog").open);
-      assert($("reportContent").textContent.includes("AI total: 3 / 4"));
+      assert($("reportContent").textContent.includes("Review total: 3 / 4"));
       assert($("reportContent").textContent.includes("Answer-script version 1"));
       pdfSaved = false;
       $("downloadPdfBtn").click();

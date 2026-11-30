@@ -18,9 +18,6 @@
     queueRequest: 0,
     urls: [],
     currentReport: null,
-    models: [],
-    defaultModel: "",
-    lastReviewModel: "",
     pendingReview: null,
     reviewStarting: false,
   };
@@ -73,9 +70,10 @@
       dateStyle: "medium",
       timeStyle: "short",
     });
+  const reviewText = (value) => String(value ?? "").replace(/\bAI-generated\b/gi, "automatically generated").replace(/\bAI\b/g, "automated review").replace(/\bChatGPT\b/gi, "review service");
   function notify(message, type = "", id = "message") {
     const e = $(id);
-    e.textContent = message;
+    e.textContent = reviewText(message);
     e.className = "notice " + type;
     e.hidden = false;
   }
@@ -674,8 +672,6 @@
     const data = await request("/session");
     S.inCharge = data.inCharge;
     S.online = data.workerOnline;
-    S.models = data.models || [];
-    S.defaultModel = data.defaultModel || "";
     $("account").textContent =
       (S.inCharge ? "Academic In-charge · " : "Teacher · ") + data.email;
     $("inChargePanel").hidden = !S.inCharge;
@@ -684,7 +680,7 @@
       ? "Academic In-charge review queue"
       : "My submissions";
     $("workerState").textContent = S.online
-      ? "Connected · Using ChatGPT plan"
+      ? "Connected"
       : "Review computer is not connected";
     controls();
   }
@@ -716,61 +712,37 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Review marks: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
   }
-  function modelChoices(preferred = "") {
-    const selected = [preferred, S.lastReviewModel, S.defaultModel]
-      .find((id) => S.models.some((m) => m.id === id)) || S.models[0]?.id || "";
-    options("reviewModel", S.models, S.models.length ? "Select review model" : "Use review computer’s current model", selected);
-    $("reviewModel").disabled = S.reviewStarting || !S.models.length;
-    $("startReviewBtn").disabled = S.reviewStarting || !S.online;
-    $("modelHelp").textContent = !S.online
-      ? "The review computer is offline. Start it, then refresh the model list."
-      : S.models.length
-        ? "Choose an available model for this review."
-        : "Update the laptop review program to choose specific models here. Until then, reviews use its current model.";
-    dropdowns.get("reviewModel")?.sync();
-  }
-  async function chooseModel(submission, again) {
-    await session();
+  async function confirmReview(submission, again) {
     S.pendingReview = { submission, again };
     $("modelError").hidden = true;
     $("reviewTarget").textContent = submission.context.studentName + " · " +
       submission.context.examName + " · " + submission.context.subject;
-    modelChoices(submission.requestedModel || submission.model);
     $("modelDialog").showModal();
   }
   async function startReview() {
     if (!S.pendingReview || S.reviewStarting) return;
-    const { submission: r, again } = S.pendingReview,
-      model = $("reviewModel").value;
-    if (S.models.length && !S.models.some((m) => m.id === model)) {
-      notify("Choose an available review model.", "error", "modelError");
-      return;
-    }
+    const { submission: r, again } = S.pendingReview;
     S.reviewStarting = true;
     $("modelError").hidden = true;
     $("startReviewBtn").disabled = true;
-    $("refreshModelsBtn").disabled = true;
     $("cancelModelBtn").disabled = true;
-    $("reviewModel").disabled = true;
-    dropdowns.get("reviewModel")?.sync();
     try {
       await request("/submissions/" + r.id + "/review", {
-        method: "POST", body: { revision: r.revision, again, ...(model ? { model } : {}) },
+        method: "POST", body: { revision: r.revision, again },
       });
-      S.lastReviewModel = model;
       S.pendingReview = null;
       $("modelDialog").close();
-      notify("Review queued for the school’s connected ChatGPT review computer.", "success");
+      notify("Review queued successfully.", "success");
       confirmSaved(
-        again ? "Sent for AI review again" : "Sent for AI review",
+        again ? "Sent for review again" : "Sent for review",
         again
           ? "A fresh review has been queued using the uploaded answer pages. Your earlier report is available under Previous Versions."
-          : "This paper has been queued for automatic review. The report will appear here when it is complete.",
+          : "This paper has been queued for review. The report will appear here when it is complete.",
       );
       try { await loadQueue(); }
       catch { notify("Review queued successfully. Click Refresh to update its status.", "success"); }
@@ -778,11 +750,8 @@
       notify(e.message, "error", "modelError");
     } finally {
       S.reviewStarting = false;
-      $("startReviewBtn").disabled = !S.online;
-      $("refreshModelsBtn").disabled = false;
+      $("startReviewBtn").disabled = false;
       $("cancelModelBtn").disabled = false;
-      $("reviewModel").disabled = !S.models.length;
-      dropdowns.get("reviewModel")?.sync();
     }
   }
   async function queueAction(event) {
@@ -820,7 +789,7 @@
         }
         case "review":
         case "review-again": {
-          await chooseModel(r, button.dataset.action === "review-again");
+          await confirmReview(r, button.dataset.action === "review-again");
           break;
         }
         case "clearer": {
@@ -847,7 +816,7 @@
             data.versions
               .map(
                 (v, i) =>
-                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>AI: ${esc(v.report.aiTotal ?? v.report.aiSubtotal)} / ${esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
+                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>Review marks: ${esc(v.report.aiTotal ?? v.report.aiSubtotal)} / ${esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
               )
               .join("") || "<p>No previous versions.</p>";
           $("historyContent").onclick = run((event) => {
@@ -876,7 +845,7 @@
           message.setAttribute("role", "alert");
           card.append(message);
         }
-        message.textContent = e.message;
+        message.textContent = reviewText(e.message);
       }
       throw e;
     } finally {
@@ -884,7 +853,7 @@
     }
   }
   function aiNarrative(value) {
-    return String(value ?? "").split(/(?<=[.!?])\s+/u)
+    return reviewText(value).split(/(?<=[.!?])\s+/u)
       .filter((sentence) => !/\bteacher(?:['’]s)?\s+(?:marks?|scores?|totals?|subtotals?)\b/iu.test(sentence))
       .join(" ");
   }
@@ -898,26 +867,26 @@
     };
     return [
       "<h2>St. Patrick’s School</h2>",
-      '<p style="text-align:center">AI Descriptive Paper Review · ' + esc(c.year) + "</p>",
+      '<p style="text-align:center">Descriptive Paper Review · ' + esc(c.year) + "</p>",
       "<p><strong>" + esc(c.studentName) + " · Roll " + esc(c.roll || "—") + "</strong><br>" +
         esc(c.className) + " · " + esc(c.sectionName) + "<br>" + esc(c.examName) + " · " + esc(c.subject) + "</p>",
       submission.paperOutdated ? '<p class="notice error">This report uses an earlier question paper. A fresh review is required for the latest assessment.</p>' : "",
-      '<div class="totals"><strong>AI ' + (r.provisional ? "provisional subtotal" : "total") + ": " +
+      '<div class="totals"><strong>Review ' + (r.provisional ? "provisional subtotal" : "total") + ": " +
         esc(r.aiTotal ?? r.aiSubtotal) + " / " + esc(r.maxTotal) + "</strong>" +
         (r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : "") + "</div>",
       "<p>" + esc(aiNarrative(r.summary)) + "</p><h3>Question-wise assessment</h3>",
       '<table><colgroup><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:70%"></colgroup>',
-      "<thead><tr><th>Q.</th><th>Max.</th><th>AI</th><th>Explanation and evidence</th></tr></thead><tbody>",
+      "<thead><tr><th>Q.</th><th>Max.</th><th>Marks</th><th>Explanation and evidence</th></tr></thead><tbody>",
       r.questions.map((q) => "<tr><td>" + esc(q.number) + (q.counted ? "" : " (not counted)") +
         "</td><td>" + esc(q.maxMarks) + "</td><td>" + esc(q.aiMarks ?? "Unscored") +
-        "</td><td>" + esc(q.reason) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") +
+        "</td><td>" + esc(reviewText(q.reason)) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") +
         "<br><small>Page(s): " + esc(q.pages.join(", ") || "Not located") + "</small></td></tr>").join(""),
       "</tbody></table><h3>Student’s strengths</h3>", list(r.strengths),
       "<h3>Areas for improvement</h3>", list(r.improvements),
       "<h3>Question-paper review</h3>", list(r.paperReview),
-      "<p><small>" + esc(r.criteriaSource) + "<br>Question-paper version " + esc(submission.paperRevision) +
+      "<p><small>" + esc("Marking criteria based on the uploaded question paper.") + "<br>Question-paper version " + esc(submission.paperRevision) +
         " · Answer-script version " + esc(submission.revision) + "<br>Reviewed " + esc(date(submission.reviewedAt)) +
-        " · " + esc(submission.model || "ChatGPT") + "<br>AI-generated assessment. School marks have not been changed.</small></p>",
+        "<br>Automated assessment for review purposes. Official school marks have not been changed.</small></p>",
     ].join("");
   }
   function showReport(submission, r) {
@@ -934,9 +903,9 @@
       "</td><td>" + esc(r.context.examName) + " / " + esc(r.context.subject) +
       "</td><td>" + esc(r.report.aiTotal ?? "Provisional " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) +
       "</td></tr>").join("");
-    $("reportContent").innerHTML = "<h2>St. Patrick’s School</h2><h3>Combined AI Descriptive Review · " + esc(ctx().year) +
+    $("reportContent").innerHTML = "<h2>St. Patrick’s School</h2><h3>Combined Descriptive Review · " + esc(ctx().year) +
       "</h3><p>" + rows.length + " completed student review(s). This compilation includes the currently filtered submissions.</p>" +
-      "<table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>AI marks</th></tr></thead><tbody>" + summary +
+      "<table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>Review marks</th></tr></thead><tbody>" + summary +
       "</tbody></table>" + rows.map((r) => '<section style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report) + "</section>").join("");
     S.currentReport = { context: { examName: "Combined_Review", className: ctx().year, sectionName: "", subject: "", roll: "" } };
     $("reportDialog").showModal();
@@ -956,7 +925,7 @@
     try {
       await document.fonts?.ready;
       const c = S.currentReport.context;
-      const filename = [c.examName, c.className, c.sectionName, c.subject, c.roll ? "Roll-" + c.roll : "", "AI-Review",
+      const filename = [c.examName, c.className, c.sectionName, c.subject, c.roll ? "Roll-" + c.roll : "", "Descriptive-Review",
         S.currentReport.revision ? "v" + S.currentReport.revision : ""].filter(Boolean).join("_")
         .replace(/[^\p{L}\p{N}._-]+/gu, "_") + ".pdf";
       await html2pdf().set({
@@ -1101,14 +1070,6 @@
     $("downloadPdfBtn").onclick = run(downloadPdf);
     $("combinedBtn").onclick = run(combinedReport);
     $("startReviewBtn").onclick = run(startReview);
-    $("refreshModelsBtn").onclick = run(async () => {
-      if (S.reviewStarting) return;
-      const current = $("reviewModel").value;
-      $("refreshModelsBtn").disabled = true;
-      try { await session(); modelChoices(current); }
-      catch (e) { notify(e.message, "error", "modelError"); }
-      finally { $("refreshModelsBtn").disabled = false; }
-    });
     $("modelDialog").addEventListener("cancel", (event) => {
       if (S.reviewStarting) event.preventDefault();
     });
