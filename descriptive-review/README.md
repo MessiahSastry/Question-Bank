@@ -8,6 +8,8 @@ The selected year, class and section are carried forward. Choose an existing sch
 
 Teachers see only their own submissions and completed reports. Replacements require explicit confirmation and the current revision; earlier scripts and reports remain available in Previous Versions. A script being reviewed cannot be replaced. Student identity includes year, class, section, exam, subject and student ID, so English 1/2 and Maths 1/2 remain distinct.
 
+After a review is completed, **Review and Analyse Again** lets the submission’s teacher or the Academic In-charge queue a fresh review using the same uploaded pages and the current matching question-paper PDF. The server archives the completed report and starts a new version in one transaction. Repeated taps cannot queue duplicate runs, and an interrupted new review cannot remove the earlier report. **Previous Versions → View / Download Review PDF** opens an archived report with its original model, paper version and review date. Re-review uses the connected ChatGPT allowance again; an existing review worker does not need reinstalling or reconnecting.
+
 ## Academic In-charge
 
 Only the authenticated Firebase account `messiah.sastry@stpatricksschool.com` can upload question-paper PDFs, see all submissions, pair/revoke a review computer, start/retry any teacher’s reviews, or request clearer images. Teachers may start/retry only their own submissions; the server checks ownership again inside the queue transaction. Other accounts that are administrators elsewhere in Campus Connect do not inherit the Academic In-charge permissions.

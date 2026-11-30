@@ -707,7 +707,7 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.report ? "<p><strong>Teacher: " + esc(r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal) + " · AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">View / Download Review PDF</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.report ? "<p><strong>Teacher: " + esc(r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal) + " · AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">View / Download Review PDF</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
@@ -746,17 +746,21 @@
           break;
         }
         case "review":
+        case "review-again": {
+          const again = button.dataset.action === "review-again";
           await request("/submissions/" + r.id + "/review", {
             method: "POST",
-            body: { revision: r.revision },
+            body: { revision: r.revision, again },
           });
           notify(
             "Review queued for the school’s connected ChatGPT review computer.",
             "success",
           );
           confirmSaved(
-            "Sent for AI review",
-            "This paper has been queued for automatic review. The report will appear here when it is complete.",
+            again ? "Sent for AI review again" : "Sent for AI review",
+            again
+              ? "A fresh review has been queued using the uploaded answer pages. Your earlier report is available under Previous Versions."
+              : "This paper has been queued for automatic review. The report will appear here when it is complete.",
           );
           try {
             await loadQueue();
@@ -767,6 +771,7 @@
             );
           }
           break;
+        }
         case "clearer": {
           const note = prompt("Which pages need clearer images?");
           if (note?.trim()) {
@@ -790,10 +795,21 @@
           $("historyContent").innerHTML =
             data.versions
               .map(
-                (v) =>
-                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.report ? `<p>AI: ${esc(v.report.aiTotal ?? v.report.aiSubtotal)} / ${esc(v.report.maxTotal)}</p>` : ""}</div>`,
+                (v, i) =>
+                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>Teacher: ${esc(v.report.teacherTotal ?? v.report.teacherSubtotal)} · AI: ${esc(v.report.aiTotal ?? v.report.aiSubtotal)} / ${esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
               )
               .join("") || "<p>No previous versions.</p>";
+          $("historyContent").onclick = run((event) => {
+            const button = event.target.closest("[data-history-report]");
+            if (!button) return;
+            const version = data.versions[Number(button.dataset.historyReport)];
+            if (!version?.report) return;
+            $("historyDialog").close();
+            showReport(
+              { ...r, ...version, context: version.context || r.context },
+              version.report,
+            );
+          });
           $("historyDialog").showModal();
           break;
         }
@@ -908,7 +924,9 @@
             c.subject,
             "Roll-" + c.roll,
             "AI-Review",
+            S.currentReport.revision ? "v" + S.currentReport.revision : "",
           ]
+            .filter(Boolean)
             .join("_")
             .replace(/[^\p{L}\p{N}._-]+/gu, "_") + ".pdf";
       await html2pdf()

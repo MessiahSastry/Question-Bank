@@ -511,18 +511,74 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(completed.status, "completed");
   assert.equal(completed.report.aiTotal, 8);
   assert.equal(completed.report.teacherTotal, 6);
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 })).status,
+    409,
+    "A completed report requires an explicit review-again request",
+  );
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "other", { revision: 1, again: true })).status,
+    403,
+    "A teacher cannot re-review another teacher’s submission",
+  );
+  const repeated = await Promise.all([
+    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true }),
+    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true }),
+  ]);
+  assert.deepEqual(repeated.map((r) => r.status).sort(), [200, 409]);
+  const reviewingAgain = (await call("/submissions/" + sid)).value.submission;
+  assert.equal(reviewingAgain.revision, 2);
+  assert.equal(reviewingAgain.status, "queued");
+  assert.equal(reviewingAgain.report, undefined);
+  assert.deepEqual(reviewingAgain.pages, completed.pages, "Re-review reuses the uploaded pages");
+  const earlier = (await call("/submissions/" + sid + "/history")).value.versions;
+  assert.equal(earlier.length, 1);
+  assert.equal(earlier[0].report.aiTotal, 8);
+  assert.equal(earlier[0].archivedReason, "review_again");
+  assert.equal(earlier[0].paperRevision, completed.paperRevision);
+  assert.equal(earlier[0].model, "test-model");
+  assert.equal((await call("/submissions/" + sid + "/history", "other")).status, 403);
+  const againJob = (await call("/worker/poll", credential, {})).value.job;
+  assert.equal(againJob.revision, 2);
+  assert.equal(
+    (await call("/worker/jobs/" + sid + "/complete", credential, {
+      claim: job.claim, model: "stale-model", report,
+    })).status,
+    409,
+    "The earlier review’s claim cannot overwrite a new review",
+  );
+  assert.equal(
+    (await call("/worker/jobs/" + sid + "/fail", credential, {
+      claim: againJob.claim, message: "Temporary connection error",
+    })).status,
+    200,
+  );
+  assert.equal((await call("/submissions/" + sid)).value.submission.status, "failed");
+  assert.equal((await call("/submissions/" + sid + "/history")).value.versions[0].report.aiTotal, 8);
+  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2 })).status, 200);
+  const retryJob = (await call("/worker/poll", credential, {})).value.job;
+  const freshReport = structuredClone(report);
+  freshReport.questions[0].aiMarks = 2;
+  freshReport.summary = "Second independent review.";
+  assert.equal(
+    (await call("/worker/jobs/" + sid + "/complete", credential, {
+      claim: retryJob.claim, model: "test-model-2", report: freshReport,
+    })).status,
+    200,
+  );
+  assert.equal((await call("/submissions/" + sid)).value.submission.report.aiTotal, 7);
   const replacements = await Promise.all([
-    call("/submissions", "teacher", script(context, 1)),
-    call("/submissions", "teacher", script(context, 1)),
+    call("/submissions", "teacher", script(context, 2)),
+    call("/submissions", "teacher", script(context, 2)),
   ]);
   assert.deepEqual(replacements.map((r) => r.status).sort(), [201, 409]);
   assert.equal(
     (await call("/submissions/" + sid + "/history")).value.versions[0].report
       .aiTotal,
-    8,
+    7,
   );
   assert.equal(
-    (await call("/submissions/" + sid + "/review", "owner", { revision: 2 }))
+    (await call("/submissions/" + sid + "/review", "owner", { revision: 3 }))
       .status,
     200,
     "The Academic In-charge retains access to all teachers’ reviews",

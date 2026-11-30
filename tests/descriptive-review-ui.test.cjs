@@ -83,8 +83,10 @@ require("node:test")(
         w.document.addEventListener("DOMContentLoaded", r, { once: true }),
       );
       let rows = [structuredClone(baseRecord)],
+        history = [],
         sent = false,
         pdfSaved = false,
+        pdfFilename = "",
         objectId = 0,
         confirm = true,
         reviewOnline = false;
@@ -144,6 +146,7 @@ require("node:test")(
       w.html2pdf = () => ({
         set(options) {
           assert(options.filename.endsWith(".pdf"));
+          pdfFilename = options.filename;
           return this;
         },
         from(el) {
@@ -217,16 +220,24 @@ require("node:test")(
           });
           value = { ok: true, id: "script_2" };
         } else if (p === "/submissions") value = { submissions: rows };
-        else if (p === "/submissions/script_2/review") {
+        else if (["/submissions/script_1/review", "/submissions/script_2/review"].includes(p)) {
           if (!reviewOnline)
             return Response.json(
               { error: "Connect the review computer first." },
               { status: 503 },
             );
-          const row = rows.find((r) => r.id === "script_2");
+          const row = rows.find((r) => r.id === p.split("/")[2]);
+          if (JSON.parse(options.body).again) {
+            assert.equal(row.status, "completed");
+            history.push(structuredClone(row));
+            row.revision += 1;
+            delete row.report;
+            delete row.reviewedAt;
+          }
           row.status = row.displayStatus = "queued";
           value = { ok: true };
         }
+        else if (p === "/submissions/script_1/history") value = { versions: history };
         else throw Error("Unhandled UI request " + p);
         return Response.json(value);
       };
@@ -283,6 +294,7 @@ require("node:test")(
       assert.equal($("studentId").value, "");
       assert.equal($("examId").value, "SA1");
       assert.equal($("subject").value, "English 1");
+      assert(w.document.querySelector('[data-action="review-again"][data-id="script_1"]'));
       assert($("confirmationDialog").open);
       w.document.querySelector('[data-close="confirmationDialog"]').click();
       w.document.querySelector("[data-action=report]").click();
@@ -323,6 +335,25 @@ require("node:test")(
       assert.equal(pending.status, "queued");
       assert($("stats").textContent.includes("In progress: 1"));
       w.document.querySelector('[data-close="confirmationDialog"]').click();
+      w.document.querySelector('[data-action="review-again"][data-id="script_1"]').click();
+      await wait(() => $("confirmationDialog").open && rows[0].revision === 2 &&
+        !w.document.querySelector('[data-action="review-again"]'));
+      assert.equal($("confirmationTitle").textContent, "Sent for AI review again");
+      assert.equal(rows[0].report, undefined);
+      w.document.querySelector('[data-close="confirmationDialog"]').click();
+      await wait(() => w.document.querySelector('[data-action="history"][data-id="script_1"]'));
+      w.document.querySelector('[data-action="history"][data-id="script_1"]').click();
+      await wait(() => $("historyDialog").open);
+      w.document.querySelector('[data-history-report="0"]').click();
+      assert(!$("historyDialog").open);
+      assert($("reportDialog").open);
+      assert($("reportContent").textContent.includes("AI total: 3 / 4"));
+      assert($("reportContent").textContent.includes("Answer-script version 1"));
+      pdfSaved = false;
+      $("downloadPdfBtn").click();
+      await wait(() => pdfSaved);
+      assert(pdfFilename.endsWith("_v1.pdf"));
+      $("reportDialog").close();
       console.log(
         (owner ? "Academic In-charge" : "Teacher") +
           ": saved class/section, roles, photo ordering, rotation, safe context cancellation, submission, PDF handoff and combined report passed",

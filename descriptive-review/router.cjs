@@ -761,7 +761,12 @@ module.exports = function createReviewRouter({
           )
           .map((r) => ({
             revision: r.revision,
+            context: r.context,
             submittedAt: r.submittedAt,
+            reviewedAt: r.reviewedAt,
+            paperRevision: r.paperRevision,
+            model: r.model,
+            archivedReason: r.archivedReason,
             status: r.status,
             report: r.report || null,
           }))
@@ -773,7 +778,8 @@ module.exports = function createReviewRouter({
     "/submissions/:id/review",
     asyncRoute(async (req, res) => {
       const r = await getScript(req),
-        paper = await paperFor(r.context);
+        paper = await paperFor(r.context),
+        again = req.body.again === true;
       if (!paper) C.fail("Upload the matching question-paper PDF first.", 409);
       const s = await records.where("kind", "==", "worker").get();
       if (
@@ -791,16 +797,39 @@ module.exports = function createReviewRouter({
           "Connect the Academic In-charge’s review computer first. No AI review has started.",
           503,
         );
-      await transaction(r.id, (old) => {
+      await transaction(r.id, (old, tx) => {
         if (old && !C.canRead(req.user, old))
           C.fail("You can only review your own submissions.", 403);
         if (!old || old.revision !== Number(req.body.revision))
           C.fail("Submission changed. Refresh first.", 409);
-        if (["queued", "reviewing", "completed"].includes(old.status))
+        if (["queued", "reviewing"].includes(old.status))
           C.fail(
-            "This version is already queued, being reviewed or completed.",
+            "This version is already queued or being reviewed.",
             409,
           );
+        if (old.status === "completed" && !again)
+          C.fail("Use Review and Analyse Again for a completed paper.", 409);
+        if (again) {
+          if (old.status !== "completed" || !old.report)
+            C.fail(
+              "Only a completed report can be reviewed again. Refresh first.",
+              409,
+            );
+          const history = {
+            ...old,
+            id: old.id + "_v" + old.revision,
+            kind: "script_history",
+            archivedReason: "review_again",
+          };
+          tx.set(records.doc(history.id), encode(history));
+          old.revision += 1;
+          delete old.report;
+          delete old.reviewedAt;
+          delete old.model;
+          delete old.claim;
+          delete old.workerId;
+          delete old.leaseUntil;
+        }
         old.status = "queued";
         old.paperId = paper.id;
         old.paperRevision = paper.revision;
