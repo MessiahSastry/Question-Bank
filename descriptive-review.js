@@ -263,9 +263,9 @@
     $("galleryBtn").disabled = S.busy || !ready() || !ctx().studentId;
     $("cameraBtn").disabled = $("galleryBtn").disabled;
     $("uploadPaperBtn").disabled =
-      S.busy || !S.inCharge || !ready() || !$("questionPaper").files.length;
+      S.busy || !S.user || !ready() || !$("questionPaper").files.length || (!S.inCharge && S.paper && !S.paper.shared && S.paper.canReplace === false);
     const paperStatus = $("paperUploadStatus");
-    if (!S.busy && S.inCharge && $("questionPaper").files.length) {
+    if (!S.busy && S.user && $("questionPaper").files.length) {
       const missing = [
         ["year", "academic year"],
         ["classId", "class"],
@@ -416,7 +416,8 @@
           : " · This section")
       : "Awaiting question paper";
     $("paperInfo").hidden = false;
-    $("viewPaperBtn").hidden = !S.inCharge || !result.paper;
+    $("viewPaperBtn").hidden = !result.paper;
+    controls();
   }
   async function imagePage(file) {
     if (!file.type.startsWith("image/") || file.size > 25 * 1024 * 1024)
@@ -608,7 +609,7 @@
     }
   }
   async function uploadPaper() {
-    if (!S.inCharge || !ready()) return;
+    if (!S.user || !ready()) return;
     const c = ctx(),
       file = $("questionPaper").files[0];
     S.busy = true;
@@ -617,7 +618,7 @@
     try {
       if (!file || file.size > 20 * 1024 * 1024)
         throw Error("Select a question-paper PDF smaller than 20 MB.");
-      const shared = $("sharedPaper").checked;
+      const shared = S.inCharge && $("sharedPaper").checked;
       const target = shared
         ? (
             await request(
@@ -627,6 +628,8 @@
         : S.paper && !S.paper.shared
           ? S.paper
           : null;
+      if (target && !S.inCharge && target.canReplace === false)
+        throw Error("Only the uploader or Academic In-charge can replace this question paper.");
       let revision = target?.revision || 0;
       if (
         revision &&
@@ -703,6 +706,9 @@
     $("account").textContent =
       (S.inCharge ? "Academic In-charge · " : "Teacher · ") + data.email;
     $("inChargePanel").hidden = !S.inCharge;
+    $("questionPaperPanel").hidden = !S.user;
+    $("sharedPaperOption").hidden = !S.inCharge;
+    if (!S.inCharge) $("sharedPaper").checked = false;
     $("allClassesLabel").hidden = !S.inCharge;
     $("queueTitle").textContent = S.inCharge
       ? "Academic In-charge review queue"
@@ -740,7 +746,7 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Review marks: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Review marks: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';

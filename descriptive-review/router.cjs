@@ -699,6 +699,7 @@ module.exports = function createReviewRouter({
               revision: paper.revision,
               name: paper.file.name,
               shared: paper.context.sectionId === "*",
+              canReplace: C.isInCharge(req.user) || (paper.context.sectionId !== "*" && paper.ownerUid === req.user.uid),
               updatedAt: paper.updatedAt,
             }
           : null,
@@ -709,16 +710,22 @@ module.exports = function createReviewRouter({
     "/paper",
     C.withRawBodyUpload(paperUpload.single("paper")),
     asyncRoute(async (req, res) => {
-      owner(req);
       const c = await validatedContext(JSON.parse(req.body.context || "{}")),
         type = C.checkFile(req.file, true);
-      if (req.body.shared === "true") c.sectionId = "*";
+      if (req.body.shared === "true") {
+        owner(req);
+        c.sectionId = "*";
+      }
       const paperId = C.key("paper", c),
         previous = await read(paperId);
+      if (previous && !C.canRead(req.user, previous))
+        C.fail("Only the uploader or Academic In-charge can replace this question paper.", 403);
       expectedRevision(req.body.replaceRevision, previous);
       const file = await saveFile(req.file, type);
       try {
         await transaction(paperId, (old, tx) => {
+          if (old && !C.canRead(req.user, old))
+            C.fail("Only the uploader or Academic In-charge can replace this question paper.", 403);
           expectedRevision(req.body.replaceRevision, old);
           if (old) {
             const history = {
@@ -732,7 +739,7 @@ module.exports = function createReviewRouter({
             id: paperId,
             kind: "paper",
             context: c,
-            ownerUid: req.user.uid,
+            ownerUid: old?.ownerUid || req.user.uid,
             revision: (old?.revision || 0) + 1,
             file,
             updatedAt: Date.now(),
@@ -748,7 +755,6 @@ module.exports = function createReviewRouter({
   router.get(
     "/paper/:id/file",
     asyncRoute(async (req, res) => {
-      owner(req);
       const p = await read(C.id(req.params.id));
       if (!p || p.kind !== "paper") C.fail("Question paper not found.", 404);
       sendFile(res, await bytes(p.file), p.file.type);

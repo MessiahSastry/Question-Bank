@@ -207,6 +207,11 @@ require("node:test")(
                 ]
               : [],
           };
+        else if (p === "/paper" && options.method === "POST") {
+          assert.equal(options.body.get("shared"), "false");
+          assert.equal(JSON.parse(options.body.get("context")).subject, "English 1");
+          value = { ok: true };
+        }
         else if (p === "/paper")
           value = {
             paper: {
@@ -214,6 +219,7 @@ require("node:test")(
               revision: 1,
               name: "question-paper.pdf",
               shared: false,
+              canReplace: true,
             },
           };
         else if (p === "/submissions" && options.method === "POST") {
@@ -267,6 +273,8 @@ require("node:test")(
           $("sectionId").value === "green" && $("examId").options.length === 2,
       );
       assert.equal($("inChargePanel").hidden, !owner);
+      assert.equal($("questionPaperPanel").hidden, false);
+      assert.equal($("sharedPaperOption").hidden, !owner);
       assert.equal($("allClassesLabel").hidden, !owner);
       assert($("galleryBtn").disabled);
       function select(id, value) {
@@ -286,6 +294,16 @@ require("node:test")(
       select("examId", "SA1");
       await wait(() => $("subject").options.length === 3);
       select("subject", "English 1");
+      await wait(() => !$("viewPaperBtn").hidden);
+      const pdf = new Blob(["%PDF-test"], { type: "application/pdf" });
+      pdf.name = "question-paper.pdf";
+      Object.defineProperty($("questionPaper"), "files", { configurable: true, value: [pdf] });
+      $("questionPaper").dispatchEvent(new w.Event("change"));
+      assert(!$("uploadPaperBtn").disabled);
+      $("uploadPaperBtn").click();
+      await wait(() => $("paperUploadStatus").textContent.includes("successfully"));
+      w.document.querySelector('[data-close="confirmationDialog"]').click();
+      Object.defineProperty($("questionPaper"), "files", { configurable: true, value: [] });
       select("studentId", "s2");
       await wait(() => !$("galleryBtn").disabled);
       const file = new Blob(["png"], { type: "image/png" });

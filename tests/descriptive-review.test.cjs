@@ -371,8 +371,12 @@ test("authenticated submission, owner controls, replacement history and complete
       .length,
     2,
   );
-  assert.equal((await call("/paper", "teacher", paper())).status, 403);
-  assert.equal((await call("/paper", "fouziya", paper())).status, 403);
+  const teacherPaperContext = { ...context, subject: "English 2" };
+  assert.equal((await call("/paper", "teacher", paper(teacherPaperContext))).status, 200);
+  assert.equal((await call("/paper", "teacher", paper(teacherPaperContext, false, 1))).status, 200);
+  assert.equal((await call("/paper", "fouziya", paper(teacherPaperContext, false, 2))).status, 403);
+  assert.equal((await call("/paper", "teacher", paper(teacherPaperContext, true))).status, 403);
+  assert.equal((await call("/paper", "owner", paper(teacherPaperContext, false, 2))).status, 200);
   assert.equal(
     (
       await call(
@@ -424,7 +428,7 @@ test("authenticated submission, owner controls, replacement history and complete
   );
   const pid = (await call("/paper?" + new URLSearchParams(context), "owner"))
     .value.paper.id;
-  assert.equal((await call("/paper/" + pid + "/file", "teacher")).status, 403);
+  assert.equal((await call("/paper/" + pid + "/file", "teacher")).status, 200);
   assert.equal(
     (await call("/submissions/" + sid + "/review", "owner", { revision: 1 }))
       .status,
