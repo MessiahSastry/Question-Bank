@@ -206,7 +206,8 @@ module.exports = function createReviewRouter({
       );
   }
 
-  // Worker credentials authorize only jobs explicitly queued by the Academic In-charge.
+  // Worker credentials authorize only jobs explicitly queued by a submission's
+  // teacher or the Academic In-charge.
   async function workerAuth(req) {
     const match = /^Bearer worker\.([a-f0-9-]+)\.([A-Za-z0-9_-]+)$/.exec(
       req.headers.authorization || "",
@@ -771,7 +772,6 @@ module.exports = function createReviewRouter({
   router.post(
     "/submissions/:id/review",
     asyncRoute(async (req, res) => {
-      owner(req);
       const r = await getScript(req),
         paper = await paperFor(r.context);
       if (!paper) C.fail("Upload the matching question-paper PDF first.", 409);
@@ -792,6 +792,8 @@ module.exports = function createReviewRouter({
           503,
         );
       await transaction(r.id, (old) => {
+        if (old && !C.canRead(req.user, old))
+          C.fail("You can only review your own submissions.", 403);
         if (!old || old.revision !== Number(req.body.revision))
           C.fail("Submission changed. Refresh first.", 409);
         if (["queued", "reviewing", "completed"].includes(old.status))
@@ -803,6 +805,8 @@ module.exports = function createReviewRouter({
         old.paperId = paper.id;
         old.paperRevision = paper.revision;
         old.attempts = 0;
+        old.reviewRequestedBy = req.user.email;
+        old.reviewRequestedByUid = req.user.uid;
         old.updatedAt = Date.now();
         delete old.failure;
         return old;

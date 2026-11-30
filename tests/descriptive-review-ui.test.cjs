@@ -86,7 +86,8 @@ require("node:test")(
         sent = false,
         pdfSaved = false,
         objectId = 0,
-        confirm = true;
+        confirm = true,
+        reviewOnline = false;
       w.URL.createObjectURL = () => "blob:test-" + ++objectId;
       w.URL.revokeObjectURL = () => {};
       w.FormData = FormData;
@@ -216,11 +217,16 @@ require("node:test")(
           });
           value = { ok: true, id: "script_2" };
         } else if (p === "/submissions") value = { submissions: rows };
-        else if (p === "/submissions/script_2/review")
-          return Response.json(
-            { error: "Connect the review computer first." },
-            { status: 503 },
-          );
+        else if (p === "/submissions/script_2/review") {
+          if (!reviewOnline)
+            return Response.json(
+              { error: "Connect the review computer first." },
+              { status: 503 },
+            );
+          const row = rows.find((r) => r.id === "script_2");
+          row.status = row.displayStatus = "queued";
+          value = { ok: true };
+        }
         else throw Error("Unhandled UI request " + p);
         return Response.json(value);
       };
@@ -277,6 +283,8 @@ require("node:test")(
       assert.equal($("studentId").value, "");
       assert.equal($("examId").value, "SA1");
       assert.equal($("subject").value, "English 1");
+      assert($("confirmationDialog").open);
+      w.document.querySelector('[data-close="confirmationDialog"]').click();
       w.document.querySelector("[data-action=report]").click();
       assert($("reportDialog").open);
       assert($("reportContent").textContent.includes("Teacher total: 2 / 4"));
@@ -290,17 +298,31 @@ require("node:test")(
         ),
       );
       $("reportDialog").close();
-      if (owner) {
-        w.document.querySelector("[data-action=review]").click();
-        await wait(() =>
-          $("message").textContent.includes("Connect the review computer"),
-        );
-        assert(!rows.find((r) => r.id === "script_2").report);
-      } else
-        assert.equal(
-          w.document.querySelectorAll("[data-action=review]").length,
-          0,
-        );
+      const reviewButton = () => w.document.querySelector("[data-action=review]");
+      assert(reviewButton(), "Both roles can request a review of a visible own submission");
+      if (!owner)
+        assert.equal(w.document.querySelectorAll("[data-action=clearer]").length, 0);
+      const pending = rows.find((r) => r.id === "script_2");
+      pending.displayStatus = "awaiting_paper";
+      $("refreshBtn").click();
+      await wait(() => reviewButton()?.disabled);
+      assert(reviewButton().title.includes("question-paper"));
+      pending.displayStatus = "pending";
+      $("refreshBtn").click();
+      await wait(() => reviewButton() && !reviewButton().disabled);
+      reviewButton().click();
+      await wait(() =>
+        $("message").textContent.includes("Connect the review computer"),
+      );
+      assert(!pending.report);
+      assert(w.document.querySelector("[data-action-message]").textContent.includes("Connect the review computer"));
+      reviewOnline = true;
+      reviewButton().click();
+      await wait(() => $("confirmationDialog").open && !reviewButton());
+      assert.equal($("confirmationTitle").textContent, "Sent for AI review");
+      assert.equal(pending.status, "queued");
+      assert($("stats").textContent.includes("In progress: 1"));
+      w.document.querySelector('[data-close="confirmationDialog"]').click();
       console.log(
         (owner ? "Academic In-charge" : "Teacher") +
           ": saved class/section, roles, photo ordering, rotation, safe context cancellation, submission, PDF handoff and combined report passed",

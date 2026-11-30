@@ -1,6 +1,6 @@
 # Academic In-charge review computer
 
-This companion connects your own ChatGPT plan to the Campus Connect review queue. Keep it on a computer you control. Teachers upload scripts through the website; you start reviews from the Academic In-charge queue. The computer reads queued jobs, performs the AI review and sends the results back automatically.
+This companion connects your own ChatGPT plan to the Campus Connect review queue. Keep it on a computer you control. Teachers upload scripts through the website and may start their own reviews from **My submissions**, including on mobile. You may start any submission from the Academic In-charge queue. The computer reads queued jobs, performs the AI review and sends the results back automatically. These reviews all use the connected account’s authorised allowance.
 
 ## First setup
 
@@ -14,7 +14,7 @@ This companion connects your own ChatGPT plan to the Campus Connect review queue
 
 3. Open **http://127.0.0.1:14551** on that same computer. Choose **Continue with ChatGPT**, sign in on OpenAI’s own page and approve use of your plan. Choose a model offered for that account. No OpenAI API key is needed.
 4. In Campus Connect, sign in as **messiah.sastry@stpatricksschool.com**. Open AI Descriptive Review and choose **Connect Review Computer**. Enter that one-time code in the companion’s School pairing box. It expires after ten minutes and is accepted only once.
-5. Leave the program running. In the website queue, choose **Review and Analyse**. Progress updates automatically; the completed report can be downloaded as PDF. Teachers can download the report for their own submissions.
+5. Leave the program running. In the website queue, you or the submission’s teacher can choose **Review and Analyse**. Progress updates automatically; the completed report can be downloaded as PDF. Teachers can download the report for their own submissions. This server and website change does not require reinstalling an existing worker.
 
 If OpenAI does not authorise this client/account for plan usage, setup stops and displays the error. Uploaded papers remain stored; no paid API route is used. Limits are shared with your existing ChatGPT usage. Manage them at [ChatGPT usage settings](https://chatgpt.com/settings/usage). Do not enable extra paid credits unless you choose to do so separately.
 

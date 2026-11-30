@@ -4,13 +4,13 @@ Entry point: **Campus Connect → Class → Section → Section Tools → AI Des
 
 ## Teacher workflow
 
-The selected year, class and section are carried forward. Choose an existing school exam, its subject, and a student by name/roll. Add JPEG, PNG or WebP answer-page photos, preview/reorder/rotate them, and choose **Send for Review**. The page preserves the exam and subject for the next student.
+The selected year, class and section are carried forward. Choose an existing school exam, its subject, and a student by name/roll. Add JPEG, PNG or WebP answer-page photos, preview/reorder/rotate them, and choose **Send for Review**. In **My submissions**, the teacher can then tap **Review and Analyse** from a mobile or computer to start their own paper without an Academic In-charge approval step. A matching question-paper PDF and a running paired review computer are required. The page preserves the exam and subject for the next student.
 
 Teachers see only their own submissions and completed reports. Replacements require explicit confirmation and the current revision; earlier scripts and reports remain available in Previous Versions. A script being reviewed cannot be replaced. Student identity includes year, class, section, exam, subject and student ID, so English 1/2 and Maths 1/2 remain distinct.
 
 ## Academic In-charge
 
-Only the authenticated Firebase account `messiah.sastry@stpatricksschool.com` can upload question-paper PDFs, see all submissions, pair/revoke a review computer, start/retry reviews, or request clearer images. The server checks this independently of the page controls. Other accounts that are administrators elsewhere in Campus Connect do not inherit this permission.
+Only the authenticated Firebase account `messiah.sastry@stpatricksschool.com` can upload question-paper PDFs, see all submissions, pair/revoke a review computer, start/retry any teacher’s reviews, or request clearer images. Teachers may start/retry only their own submissions; the server checks ownership again inside the queue transaction. Other accounts that are administrators elsewhere in Campus Connect do not inherit the Academic In-charge permissions.
 
 Upload a PDF for the selected section, or explicitly share it across sections of the same class/exam/subject. A section-specific PDF takes precedence over a shared PDF. Replacing the paper creates a new version and resets its generated criteria; completed reports retain their original paper-version reference.
 
@@ -40,7 +40,7 @@ The site does not call a paid OpenAI API key for descriptive reviews. A locally 
 
 This connection requires the account holder to sign in and approve plan usage. Its availability and limits depend on the account and OpenAI’s supported-client eligibility. That live authorisation cannot be completed by a GitHub commit. There is no browser scraping, ChatGPT password collection, shared browser session, or automatic paid-API fallback. A disconnected/ineligible/limited account leaves the submission pending or interrupted and produces no fabricated marks.
 
-Only jobs explicitly started by the Academic In-charge are offered to the paired computer. Teacher uploads alone do not spend plan usage. A worker credential is limited to queued-job input, heartbeat, criteria and result endpoints; it cannot upload or replace question papers. It expires after 30 days and can be revoked from the in-charge page. OAuth credentials stay in owner-only local storage and are never sent to teachers or the school backend.
+Only jobs explicitly started through **Review and Analyse** by the submission’s teacher or the Academic In-charge are offered to the paired computer. Uploads alone do not spend plan usage. All queued reviews use the connected Academic In-charge’s authorised ChatGPT allowance, and the requesting school account is recorded for each review. A worker credential is limited to queued-job input, heartbeat, criteria and result endpoints; it cannot upload or replace question papers. It expires after 30 days and can be revoked from the in-charge page. OAuth credentials stay in owner-only local storage and are never sent to teachers or the school backend.
 
 ## Marking and PDF reports
 

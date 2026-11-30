@@ -387,6 +387,19 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(
     (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
       .status,
+    409,
+    "A teacher can request their own review once its question paper is available",
+  );
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "other", { revision: 1 }))
+      .status,
+    403,
+    "Teachers cannot start another teacher’s review",
+  );
+  assert.equal((await call("/pair", "teacher", {})).status, 403);
+  assert.equal((await call("/workers/revoke", "teacher", {})).status, 403);
+  assert.equal(
+    (await call("/submissions/" + sid + "/clearer-images", "teacher", { revision: 1, note: "Clearer pages" })).status,
     403,
   );
   assert.equal((await call("/submissions", "teacher", script())).status, 409);
@@ -407,15 +420,31 @@ test("authenticated submission, owner controls, replacement history and complete
     503,
     "No worker must not fake an AI review",
   );
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
+      .status,
+    503,
+    "Teacher requests also require an available review computer",
+  );
   const code = (await call("/pair", "owner", {})).value.code,
     pair = await call("/pair/complete", null, { code }),
     credential = pair.value.credential;
   assert.equal(pair.status, 200);
   assert.equal((await call("/pair/complete", null, { code })).status, 401);
   assert.equal(
-    (await call("/submissions/" + sid + "/review", "owner", { revision: 1 }))
+    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
       .status,
     200,
+  );
+  assert.equal(
+    (await call("/submissions/" + sid)).value.submission.reviewRequestedBy,
+    "teacher@stpatricksschool.com",
+  );
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
+      .status,
+    409,
+    "Repeated taps cannot queue the same version twice",
   );
   const job = (await call("/worker/poll", credential, {})).value.job;
   assert.equal(job.id, sid);
@@ -491,6 +520,12 @@ test("authenticated submission, owner controls, replacement history and complete
     (await call("/submissions/" + sid + "/history")).value.versions[0].report
       .aiTotal,
     8,
+  );
+  assert.equal(
+    (await call("/submissions/" + sid + "/review", "owner", { revision: 2 }))
+      .status,
+    200,
+    "The Academic In-charge retains access to all teachers’ reviews",
   );
   assert.equal(
     (
