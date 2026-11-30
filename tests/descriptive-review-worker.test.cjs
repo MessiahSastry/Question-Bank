@@ -191,7 +191,7 @@ test("direct visual teacher marking uses original images for grading and moderat
   for(const subject of ["MATHEMATICS","PHYSICS","CHEMISTRY","BIOLOGY","ENGLISH","TELUGU","HINDI","SOCIAL STUDIES"])assert(requests[1].content[0].text.includes(subject));
   assert.equal(outputs.length,0);
   requests.length=0; outputs.push({questions:[{...initial.questions[0],aiMarks:4,needsVerification:false}]});
-  job.paper.visualRubric={version:REVIEW_METHODOLOGY,rubric};
+  job.paper.visualRubricV3={version:REVIEW_METHODOLOGY,rubric};
   const full=await reviewJob(args);
   assert.equal(full.questions[0].aiMarks,4);
   assert.equal(requests.length,1,"Confident full-credit paper uses cached rubric and one visual grading call");
@@ -200,6 +200,24 @@ test("direct visual teacher marking uses original images for grading and moderat
   const provisional=await reviewJob(args);
   assert.equal(provisional.questions[0].aiMarks,null);
   assert.match(provisional.summary,/Manual verification required/);
+});
+test("rubric recovery reopens original PDF and returns a provisional report rather than inventing marks", async () => {
+  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+  const base={maxTotal:4,choiceGroups:[],questions:[{number:"1",question:"Explain A",maxMarks:4,choiceGroup:null,criteria:"Four points"}],paperReview:[]};
+  const bad={...base,maxTotal:10};
+  const subset={...base,coverageIncomplete:true,printedDescriptiveTotal:10,paperIssues:["Q2 marks unreadable"]};
+  let outputs=[bad,subset,{questions:[{number:"1",counted:true,aiMarks:4,pages:[1],reason:"Four correct points",evidence:"Visible work"}]}],requests=[];
+  const args={job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"):({rubric:b.rubric,rubricVersion:b.rubricVersion}),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const partial=await reviewJob(args);
+  assert.equal(requests.length,3);
+  assert(requests[1].some(x=>x.type==="input_file"));
+  assert.match(partial.summary,/verified subset only/);
+  assert.equal(partial.questions[0].aiMarks,4);
+  requests=[];outputs=[bad,bad];
+  const empty=await reviewJob(args);
+  assert.equal(requests.length,2);
+  assert.equal(empty.questions.length,0);
+  assert.match(empty.summary,/not a zero score/);
 });
 test("review-model selection never silently substitutes an unavailable model", async () => {
   const { chooseReviewModel } = await import("../descriptive-review-worker/review.mjs");

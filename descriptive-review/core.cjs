@@ -193,17 +193,18 @@ function strings(a) {
     fail("AI returned invalid observations.");
   return a;
 }
-function validateRubric(raw) {
+function validateRubric(raw, { allowIncomplete = false } = {}) {
+  const incomplete = allowIncomplete && raw?.coverageIncomplete === true;
   if (
     !raw ||
     !Array.isArray(raw.questions) ||
-    !raw.questions.length ||
+    (!raw.questions.length && !incomplete) ||
     raw.questions.length > 200
   )
     fail("AI could not establish the questions and marking criteria.");
   const maxTotal = number(raw.maxTotal),
     seen = new Set();
-  if (!maxTotal)
+  if (!maxTotal && !incomplete)
     fail("The descriptive maximum could not be established from the PDF.");
   const groups = (raw.choiceGroups || []).map((g) => ({
     id: text(g.id, 80),
@@ -251,7 +252,12 @@ function validateRubric(raw) {
     fail(
       "Question maxima and internal choices do not match the descriptive total.",
     );
+  const printedDescriptiveTotal = allowIncomplete && raw.printedDescriptiveTotal != null ? number(raw.printedDescriptiveTotal) : null;
+  if (allowIncomplete && !incomplete && printedDescriptiveTotal !== null && Math.abs(maxTotal - printedDescriptiveTotal) > 0.001) fail("Computed and printed descriptive totals disagree.");
+  const paperIssues = incomplete ? strings(raw.paperIssues) : [];
+  if (incomplete && !paperIssues.some(x=>x.trim())) fail("A provisional marking scheme must explain its limitations.");
   return {
+    ...(allowIncomplete ? {coverageIncomplete:incomplete,printedDescriptiveTotal,paperIssues} : {}),
     maxTotal,
     questions,
     choiceGroups: groups,
@@ -310,7 +316,7 @@ function validateReport(raw, rubric, pageCount) {
       Math.round(counted.reduce((s, q) => s + (q[k] ?? 0), 0) * 100) / 100;
   if (counted.reduce((s, q) => s + q.maxMarks, 0) > rubric.maxTotal + 0.001)
     fail("Counted maximum exceeds the paper maximum.");
-  const provisional = counted.some((q) => q.aiMarks === null);
+  const provisional = rubric.coverageIncomplete === true || counted.some((q) => q.aiMarks === null);
   return {
     questions,
     maxTotal: rubric.maxTotal,
@@ -321,6 +327,7 @@ function validateReport(raw, rubric, pageCount) {
       ? null
       : sum("teacherMarks"),
     provisional,
+    ...(rubric.coverageIncomplete ? {coverageIncomplete:true,printedDescriptiveTotal:rubric.printedDescriptiveTotal,paperIssues:rubric.paperIssues,assessmentUnavailable:!questions.length} : {}),
     summary: text(raw.summary, 10000),
     strengths: strings(raw.strengths),
     improvements: strings(raw.improvements),

@@ -178,6 +178,19 @@ test("OR alternatives and answer-any-N limits are enforced", () => {
   assert.throws(() => C.validateRubric({ ...rubric, maxTotal: 100 }));
 });
 
+test("incomplete verified-subset criteria never produce a final examination mark", () => {
+  const partial = C.validateRubric({...rubric,coverageIncomplete:true,printedDescriptiveTotal:15,paperIssues:["Printed total does not agree with verified questions."]},{allowIncomplete:true});
+  const reviewed = C.validateReport(report,partial,1);
+  assert.equal(reviewed.aiTotal,null);
+  assert.equal(reviewed.aiSubtotal,8);
+  assert(reviewed.provisional && reviewed.coverageIncomplete);
+  assert.equal(reviewed.printedDescriptiveTotal,15);
+  const empty = C.validateRubric({maxTotal:0,questions:[],choiceGroups:[],coverageIncomplete:true,paperIssues:["Paper unreadable."]},{allowIncomplete:true});
+  const unavailable = C.validateReport({...report,questions:[]},empty,1);
+  assert(unavailable.assessmentUnavailable);
+  assert.equal(unavailable.aiTotal,null);
+  assert.throws(()=>C.validateRubric({...rubric,coverageIncomplete:true,paperIssues:[]},{allowIncomplete:true}));
+});
 function fakeDatabase() {
   const store = new Map();
   let lock = Promise.resolve();
