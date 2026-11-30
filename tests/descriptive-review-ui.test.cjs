@@ -220,6 +220,7 @@ require("node:test")(
               name: "question-paper.pdf",
               shared: false,
               canReplace: true,
+              canDelete: owner,
               paperSet: "1",
             },
           };
@@ -298,6 +299,7 @@ require("node:test")(
       select("subject", "English 1");
       await wait(() => !$("viewPaperBtn").hidden);
       assert.equal($("studentPaperSet").value, "1");
+      assert.equal($("deletePaperBtn").hidden, !owner);
       assert($("studentPaperSetField").hidden);
       assert([...$("managePaperSet").options].some(o => o.value === "2"));
       const pdf = new Blob(["%PDF-test"], { type: "application/pdf" });

@@ -387,6 +387,12 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.notEqual(setList[0].id, setList[1].id);
   assert.equal((await call("/submissions", "teacher", script(teacherPaperContext))).status, 409);
   assert.equal((await call("/submissions", "teacher", script({ ...secondSet, paperSet: "3" }))).status, 409);
+  assert.equal((await call("/paper/" + setList[1].id + "/delete", "other", { revision: 1 })).status, 403);
+  assert.equal((await call("/paper/" + setList[1].id + "/delete", "teacher", { revision: 1 })).status, 200);
+  const remainingSets = (await call("/paper?" + new URLSearchParams(teacherPaperContext))).value;
+  assert.deepEqual(remainingSets.papers.map(p => p.paperSet), ["1"]);
+  assert.equal(remainingSets.nextPaperSet, "3");
+  assert.equal((await call("/paper", "teacher", paper(secondSet))).status, 409);
   assert.equal(
     (
       await call(
@@ -646,6 +652,7 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/submissions/" + sid + "/history", "other")).status, 403);
   const againJob = (await call("/worker/poll", credential, {})).value.job;
   assert.equal(againJob.revision, 2);
+  assert.equal((await call("/paper/" + againJob.paper.id + "/delete", "owner", { revision: againJob.paper.revision })).status, 409);
   assert.equal(againJob.requestedModel, "test-model-2");
   assert.equal(againJob.paper.revision, 2, "Re-review uses only the final corrected question paper");
   assert.equal(againJob.paper.rubric, null);

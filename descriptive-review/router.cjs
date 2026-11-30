@@ -155,17 +155,18 @@ module.exports = function createReviewRouter({
   async function paperFor(c, tx) {
     const get = async (id) =>
       tx ? decode(await tx.get(records.doc(id))) : read(id);
-    return (
-      (await get(C.key("paper", c))) ||
-      (await get(C.key("paper", { ...c, sectionId: "*" })))
-    );
+    const local = await get(C.key("paper", c));
+    if (local) return local.archivedAt ? null : local;
+    const shared = await get(C.key("paper", { ...c, sectionId: "*" }));
+    return shared?.archivedAt ? null : shared;
   }
   function paperMetadata(paper, user) {
-    return paper ? {
+    return paper && !paper.archivedAt ? {
       id: paper.id, revision: paper.revision, name: paper.file.name,
       paperSet: C.paperSet(paper.context.paperSet),
       shared: paper.context.sectionId === "*",
       canReplace: C.isInCharge(user) || (paper.context.sectionId !== "*" && paper.ownerUid === user.uid),
+      canDelete: C.isInCharge(user) || (paper.context.sectionId !== "*" && paper.ownerUid === user.uid),
       updatedAt: paper.updatedAt,
     } : null;
   }
@@ -179,7 +180,27 @@ module.exports = function createReviewRouter({
       const set = C.paperSet(paper.context.paperSet);
       if (!bySet.has(set) || paper.context.sectionId === c.sectionId) bySet.set(set, paper);
     }
-    return [...bySet.values()].sort((a,b) => Number(C.paperSet(a.context.paperSet)) - Number(C.paperSet(b.context.paperSet))).map(p => paperMetadata(p,user));
+    return [...bySet.values()].filter(p => !p.archivedAt).sort((a,b) => Number(C.paperSet(a.context.paperSet)) - Number(C.paperSet(b.context.paperSet))).map(p => paperMetadata(p,user));
+  }
+  async function nextPaperSet(c) {
+    const snap = await records.where("kind", "==", "paper").get();
+    let max = 0;
+    for (const doc of snap.docs) {
+      const p = decode(doc);
+      if (p && ["year", "classId", "examId", "subject"].every(k => p.context[k] === c[k]) &&
+          [c.sectionId, "*"].includes(p.context.sectionId))
+        max = Math.max(max, Number(C.paperSet(p.context.paperSet)));
+    }
+    return max < 999999 ? String(max + 1) : "";
+  }
+  async function reportPaperState(script, paper) {
+    if (script.report && script.paperId && !matchesPaper(script, paper)) {
+      const original = await read(script.paperId);
+      if (original?.archivedAt) {
+        return { paperArchived: true, paperOutdated: false, displayStatus: script.status };
+      }
+    }
+    return { ...paperState(script, paper), paperArchived: false };
   }
   function matchesPaper(script, paper) {
     return !!paper && script.paperId === paper.id && script.paperRevision === paper.revision;
@@ -691,12 +712,13 @@ module.exports = function createReviewRouter({
           continue;
         const paperKey = C.key("paper", r.context);
         if (!papers.has(paperKey)) papers.set(paperKey, paperFor(r.context));
-        const { displayStatus, paperOutdated } = paperState(r, await papers.get(paperKey));
+        const { displayStatus, paperOutdated, paperArchived } = await reportPaperState(r, await papers.get(paperKey));
         if (req.query.status && displayStatus !== req.query.status) continue;
         rows.push({
           ...r,
           displayStatus,
           paperOutdated,
+          paperArchived,
           claim: undefined,
           workerId: undefined,
         });
@@ -716,6 +738,7 @@ module.exports = function createReviewRouter({
       res.json({
         paper: paperMetadata(paper, req.user),
         papers: req.query.shared === "true" ? [] : await paperSetsFor(c, req.user),
+        nextPaperSet: await nextPaperSet(c),
       });
     }),
   );
@@ -731,12 +754,14 @@ module.exports = function createReviewRouter({
       }
       const paperId = C.key("paper", c),
         previous = await read(paperId);
+      if (previous?.archivedAt) C.fail("This set was deleted. Add a new set instead.", 409);
       if (previous && !C.canRead(req.user, previous))
         C.fail("Only the uploader or Academic In-charge can replace this question paper.", 403);
       expectedRevision(req.body.replaceRevision, previous);
       const file = await saveFile(req.file, type);
       try {
         await transaction(paperId, (old, tx) => {
+          if (old?.archivedAt) C.fail("This set was deleted. Add a new set instead.", 409);
           if (old && !C.canRead(req.user, old))
             C.fail("Only the uploader or Academic In-charge can replace this question paper.", 403);
           expectedRevision(req.body.replaceRevision, old);
@@ -765,11 +790,41 @@ module.exports = function createReviewRouter({
       res.json({ ok: true });
     }),
   );
+  router.post(
+    "/paper/:id/delete",
+    asyncRoute(async (req, res) => {
+      const id = C.id(req.params.id);
+      const result = await transaction(id, async (paper, tx) => {
+        if (!paper || paper.kind !== "paper" || paper.archivedAt)
+          C.fail("Question paper set not found or already deleted.", 404);
+        if (!C.canRead(req.user, paper) || (paper.context.sectionId === "*" && !C.isInCharge(req.user)))
+          C.fail("Only the uploader or Academic In-charge can delete this set.", 403);
+        expectedRevision(req.body.revision, paper);
+        const snap = await tx.get(records.where("kind", "==", "script"));
+        let completed = 0, pending = 0, active = 0;
+        for (const doc of snap.docs) {
+          const script = decode(doc), c = script.context, pc = paper.context;
+          if (!["year", "classId", "examId", "subject"].every(k => c[k] === pc[k]) ||
+              C.paperSet(c.paperSet) !== C.paperSet(pc.paperSet) ||
+              (pc.sectionId !== "*" && c.sectionId !== pc.sectionId)) continue;
+          const effective = await paperFor(c, tx);
+          if (effective?.id !== id && script.paperId !== id) continue;
+          if (["queued", "reviewing"].includes(script.status)) active++;
+          else if (script.status === "completed" && script.report) completed++;
+          else pending++;
+        }
+        if (active) C.fail("Cannot delete: " + active + " review(s) are queued or running.", 409);
+        if (pending) C.fail("Cannot delete: reassign " + pending + " unfinished student script(s) to the correct set first.", 409);
+        return { ...paper, archivedAt: Date.now(), archivedBy: req.user.uid, archivedReports: completed, updatedAt: Date.now() };
+      });
+      res.json({ ok: true, archivedReports: result.archivedReports });
+    }),
+  );
   router.get(
     "/paper/:id/file",
     asyncRoute(async (req, res) => {
       const p = await read(C.id(req.params.id));
-      if (!p || p.kind !== "paper") C.fail("Question paper not found.", 404);
+      if (!p || p.kind !== "paper" || p.archivedAt) C.fail("Question paper not found.", 404);
       sendFile(res, await bytes(p.file), p.file.type);
     }),
   );
@@ -809,7 +864,11 @@ module.exports = function createReviewRouter({
       try {
         for (let i = 0; i < files.length; i++)
           pages.push(await saveFile(files[i], types[i]));
-        await transaction(scriptId, (previous, tx) => {
+        await transaction(scriptId, async (previous, tx) => {
+          const target = await paperFor(c, tx);
+          const localRecord = decode(await tx.get(records.doc(C.key("paper", c))));
+          const sharedRecord = decode(await tx.get(records.doc(C.key("paper", { ...c, sectionId: "*" }))));
+          if (!target && (localRecord?.archivedAt || sharedRecord?.archivedAt || availableSets.length || c.paperSet !== "1")) C.fail("The question paper set is no longer available. Refresh first.", 409);
           expectedRevision(req.body.replaceRevision, previous);
           if (
             previous &&
@@ -850,7 +909,7 @@ module.exports = function createReviewRouter({
     "/submissions/:id",
     asyncRoute(async (req, res) => {
       const { claim, workerId, ...submission } = await getScript(req);
-      res.json({ submission: { ...submission, ...paperState(submission, await paperFor(submission.context)) } });
+      res.json({ submission: { ...submission, ...await reportPaperState(submission, await paperFor(submission.context)) } });
     }),
   );
   router.get(
@@ -890,7 +949,7 @@ module.exports = function createReviewRouter({
             paperRevision: r.paperRevision,
             model: r.model,
             archivedReason: r.archivedReason,
-            paperOutdated: paperState(r, await historicalPaper(r)).paperOutdated,
+            ...await reportPaperState(r, await historicalPaper(r)),
             status: r.status,
             report: r.report || null,
           }))))
@@ -899,11 +958,38 @@ module.exports = function createReviewRouter({
     }),
   );
   router.post(
+    "/submissions/:id/paper-set",
+    asyncRoute(async (req, res) => {
+      const r = await getScript(req), set = C.paperSet(req.body.paperSet);
+      if (!req.body.paperSet) C.fail("Select the correct question paper set.");
+      await transaction(r.id, async (old, tx) => {
+        if (!old || !C.canRead(req.user, old)) C.fail("Submission unavailable.", 403);
+        expectedRevision(req.body.revision, old);
+        if (!["pending", "failed", "needs_images"].includes(old.status) || old.report)
+          C.fail("Only unfinished scripts without an active review can change sets.", 409);
+        const c = { ...old.context, paperSet: set };
+        const paper = await paperFor(c, tx);
+        if (!paper) C.fail("Select an available question paper set.", 409);
+        if (C.paperSet(old.context.paperSet) === set) return old;
+        const history = { ...old, id: old.id + "_v" + old.revision, kind: "script_history", archivedReason: "paper_set_changed" };
+        tx.set(records.doc(history.id), encode(history));
+        resetForPaper(old, null);
+        old.context = c;
+        old.revision += 1;
+        delete old.requestedModel;
+        delete old.requestedWorkerId;
+        return old;
+      });
+      res.json({ ok: true });
+    }),
+  );
+  router.post(
     "/submissions/:id/review",
     asyncRoute(async (req, res) => {
       const r = await getScript(req),
         paper = await paperFor(r.context),
         again = req.body.again === true;
+      if (r.report && r.paperId && (await read(r.paperId))?.archivedAt) C.fail("This set is archived. Its completed report is preserved.", 409);
       if (!paper) C.fail("Upload the matching question-paper PDF first.", 409);
       const workers = await onlineWorkers();
       if (!workers.length)
