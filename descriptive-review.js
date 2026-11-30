@@ -67,11 +67,16 @@
       dateStyle: "medium",
       timeStyle: "short",
     });
-  function notify(message, type = "") {
-    const e = $("message");
+  function notify(message, type = "", id = "message") {
+    const e = $(id);
     e.textContent = message;
     e.className = "notice " + type;
     e.hidden = false;
+  }
+  function confirmSaved(title, message) {
+    $("confirmationTitle").textContent = title;
+    $("confirmationMessage").textContent = message;
+    $("confirmationDialog").showModal();
   }
   async function request(path, { body, method = "GET", binary = false } = {}) {
     if (!S.user) throw Error("Please sign in through Campus Connect.");
@@ -495,6 +500,7 @@
     if (S.busy || !ready() || !ctx().studentId || !S.pages.length) return;
     S.busy = true;
     controls();
+    $("submitBtn").textContent = "Sending…";
     const c = ctx();
     try {
       if (
@@ -546,12 +552,24 @@
       clearPages();
       $("studentId").value = "";
       notify(
-        "Answer script sent for review. You can select the next student.",
+        "Answer script sent for review successfully. You can select the next student.",
         "success",
       );
-      await loadQueue();
+      confirmSaved(
+        "Sent for review successfully",
+        "Your answer script has been sent for review. You can select the next student.",
+      );
+      try {
+        await loadQueue();
+      } catch {
+        notify(
+          "Answer script sent for review successfully. Click Refresh to update the submission list.",
+          "success",
+        );
+      }
     } finally {
       S.busy = false;
+      $("submitBtn").textContent = "Send for Review";
       controls();
     }
   }
@@ -559,11 +577,12 @@
     if (!S.inCharge || !ready()) return;
     const c = ctx(),
       file = $("questionPaper").files[0];
-    if (!file || file.size > 20 * 1024 * 1024)
-      throw Error("Select a question-paper PDF smaller than 20 MB.");
     S.busy = true;
     controls();
+    $("uploadPaperBtn").textContent = "Uploading…";
     try {
+      if (!file || file.size > 20 * 1024 * 1024)
+        throw Error("Select a question-paper PDF smaller than 20 MB.");
       const shared = $("sharedPaper").checked;
       const target = shared
         ? (
@@ -587,15 +606,33 @@
       form.append("paper", file);
       form.append("shared", String(shared));
       form.append("replaceRevision", revision);
+      notify(
+        "Uploading question paper. Please keep this page open until the upload finishes.",
+        "",
+        "paperUploadStatus",
+      );
       await request("/paper", { method: "POST", body: form });
       $("questionPaper").value = "";
-      await Promise.all([loadPaper(), loadQueue()]);
-      notify(
-        "Question paper uploaded. Matching student submissions are ready for review.",
-        "success",
-      );
+      const message =
+        "Question paper uploaded successfully. It is ready for student reviews.";
+      notify(message, "success", "paperUploadStatus");
+      notify(message, "success");
+      confirmSaved("Question paper uploaded successfully", message);
+      try {
+        await Promise.all([loadPaper(), loadQueue()]);
+      } catch {
+        notify(
+          "Question paper saved successfully. Click Refresh to update the page.",
+          "success",
+          "paperUploadStatus",
+        );
+      }
+    } catch (e) {
+      notify(e.message, "error", "paperUploadStatus");
+      throw e;
     } finally {
       S.busy = false;
+      $("uploadPaperBtn").textContent = "Upload Question Paper";
       controls();
     }
   }
