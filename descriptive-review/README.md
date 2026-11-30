@@ -16,7 +16,9 @@ Only the authenticated Firebase account `messiah.sastry@stpatricksschool.com` ca
 
 Upload a PDF for the selected section, or explicitly share it across sections of the same class/exam/subject. A section-specific PDF takes precedence over a shared PDF. Replacing the paper creates a new version and resets its generated criteria; completed reports retain their original paper-version reference.
 
-Statuses: Awaiting Question Paper, Pending Review, Queued for Review, Reviewing, Clearer Images Required, Completed, Review Interrupted. Status and mark totals are derived from persisted records, not optimistic UI counters.
+Only the latest matching PDF can be accepted for a review. Queued jobs resolve the current paper when claimed, and result acceptance checks the effective paper inside the same database transaction as saving the report. If a PDF changes during a review, stale files/criteria/results are rejected and the existing worker requeues the job with the latest paper. A section-specific upload also supersedes a shared paper for that section; changing a shared fallback does not override a section’s own PDF. Completed reports that used a superseded PDF show **Question Paper Updated** and require **Review and Analyse Again**. They remain downloadable as clearly labelled historical reports and are excluded from current completed counts and combined current-report PDFs.
+
+Statuses: Awaiting Question Paper, Pending Review, Question Paper Updated, Queued for Review, Reviewing, Clearer Images Required, Completed, Review Interrupted. Status and mark totals are derived from persisted records, not optimistic UI counters.
 
 ## Backend deployment
 

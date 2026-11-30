@@ -342,14 +342,14 @@ test("authenticated submission, owner controls, replacement history and complete
     f.append("pages", new Blob([jpeg], { type: "image/jpeg" }), "page.jpg");
     return f;
   }
-  function paper(c = context, shared = false, revision = 0) {
+  function paper(c = context, shared = false, revision = 0, content = "question paper") {
     const f = new FormData();
     f.append("context", JSON.stringify(c));
     f.append("shared", String(shared));
     f.append("replaceRevision", String(revision));
     f.append(
       "paper",
-      new Blob(["%PDF-1.7\nquestion paper"], { type: "application/pdf" }),
+      new Blob(["%PDF-1.7\n" + content], { type: "application/pdf" }),
       "paper.pdf",
     );
     return f;
@@ -446,8 +446,10 @@ test("authenticated submission, owner controls, replacement history and complete
     409,
     "Repeated taps cannot queue the same version twice",
   );
-  const job = (await call("/worker/poll", credential, {})).value.job;
+  assert.equal((await call("/paper", "owner", paper(context, true, 1, "Queued corrected paper"))).status, 200);
+  let job = (await call("/worker/poll", credential, {})).value.job;
   assert.equal(job.id, sid);
+  assert.equal(job.paper.revision, 2, "A queued review picks up the latest replacement");
   assert.equal(
     (await call("/submissions", "teacher", script(context, 1))).status,
     409,
@@ -481,6 +483,38 @@ test("authenticated submission, owner controls, replacement history and complete
     ).status,
     200,
   );
+  const superseded = job;
+  assert.equal((await call("/paper", "owner", paper(context, true, 2, "Active review corrected paper"))).status, 200);
+  assert.equal((await call("/worker/jobs/" + sid + "/file", credential, { claim: superseded.claim, paper: true })).status, 409);
+  assert.equal((await call("/worker/jobs/" + sid + "/rubric", credential, { claim: superseded.claim, rubric })).status, 409);
+  assert.equal(
+    (await call("/worker/jobs/" + sid + "/complete", credential, {
+      claim: superseded.claim, model: "old-paper-model", report,
+    })).status,
+    409,
+    "A review cannot finish with a replaced paper",
+  );
+  assert.equal((await call("/submissions/" + sid)).value.submission.status, "queued");
+  assert.equal((await call("/worker/jobs/" + sid + "/fail", credential, { claim: superseded.claim, message: "Stale completion" })).status, 409);
+  job = (await call("/worker/poll", credential, {})).value.job;
+  assert.equal(job.paper.revision, 3);
+  assert.equal(job.paper.rubric, null, "New paper versions never reuse old marking criteria");
+  assert.equal((await call("/worker/jobs/" + sid + "/rubric", credential, { claim: job.claim, rubric })).status, 200);
+  const sharedJob = job;
+  assert.equal((await call("/paper", "owner", paper(context, false, 0, "Section corrected paper"))).status, 200);
+  assert.equal((await call("/worker/jobs/" + sid + "/file", credential, { claim: sharedJob.claim, paper: true })).status, 409);
+  assert.equal((await call("/worker/jobs/" + sid + "/rubric", credential, { claim: sharedJob.claim, rubric })).status, 409);
+  assert.equal((await call("/worker/jobs/" + sid + "/fail", credential, { claim: sharedJob.claim, message: "Question paper changed" })).status, 200);
+  assert.equal((await call("/submissions/" + sid)).value.submission.status, "queued");
+  job = (await call("/worker/poll", credential, {})).value.job;
+  assert.notEqual(job.paper.id, sharedJob.paper.id, "A new section-specific paper supersedes a shared paper");
+  assert.equal(job.paper.revision, 1);
+  assert.equal(job.paper.rubric, null);
+  assert.equal(
+    Buffer.from((await call("/worker/jobs/" + sid + "/file", credential, { claim: job.claim, paper: true })).value).toString(),
+    "%PDF-1.7\nSection corrected paper",
+  );
+  assert.equal((await call("/worker/jobs/" + sid + "/rubric", credential, { claim: job.claim, rubric })).status, 200);
   const invalid = structuredClone(report);
   invalid.questions[0].aiMarks = 99;
   assert.equal(
@@ -511,6 +545,17 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(completed.status, "completed");
   assert.equal(completed.report.aiTotal, 8);
   assert.equal(completed.report.teacherTotal, 6);
+  assert.equal(completed.paperOutdated, false);
+  assert.equal((await call("/paper", "owner", paper(context, true, 3, "Other sections corrected paper"))).status, 200);
+  assert.equal((await call("/submissions/" + sid)).value.submission.paperOutdated, false,
+    "Updating a shared fallback cannot invalidate a section’s own current paper");
+  assert.equal((await call("/paper", "owner", paper(context, false, 1, "Final corrected paper"))).status, 200);
+  const outdated = (await call("/submissions/" + sid)).value.submission;
+  assert.equal(outdated.displayStatus, "paper_updated");
+  assert.equal(outdated.paperOutdated, true);
+  assert.equal(outdated.report.aiTotal, 8, "Earlier reports are retained as historical results");
+  assert.equal((await call("/submissions?status=paper_updated")).value.submissions.length, 1);
+  assert.equal((await call("/submissions?status=completed")).value.submissions.length, 0);
   assert.equal(
     (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 })).status,
     409,
@@ -537,9 +582,13 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(earlier[0].archivedReason, "review_again");
   assert.equal(earlier[0].paperRevision, completed.paperRevision);
   assert.equal(earlier[0].model, "test-model");
+  assert.equal(earlier[0].paperOutdated, true);
   assert.equal((await call("/submissions/" + sid + "/history", "other")).status, 403);
   const againJob = (await call("/worker/poll", credential, {})).value.job;
   assert.equal(againJob.revision, 2);
+  assert.equal(againJob.paper.revision, 2, "Re-review uses only the final corrected question paper");
+  assert.equal(againJob.paper.rubric, null);
+  assert.equal((await call("/worker/jobs/" + sid + "/rubric", credential, { claim: againJob.claim, rubric })).status, 200);
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
       claim: job.claim, model: "stale-model", report,
@@ -567,6 +616,7 @@ test("authenticated submission, owner controls, replacement history and complete
     200,
   );
   assert.equal((await call("/submissions/" + sid)).value.submission.report.aiTotal, 7);
+  assert.equal((await call("/submissions/" + sid)).value.submission.paperOutdated, false);
   const replacements = await Promise.all([
     call("/submissions", "teacher", script(context, 2)),
     call("/submissions", "teacher", script(context, 2)),

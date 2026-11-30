@@ -297,12 +297,24 @@ require("node:test")(
       assert(w.document.querySelector('[data-action="review-again"][data-id="script_1"]'));
       assert($("confirmationDialog").open);
       w.document.querySelector('[data-close="confirmationDialog"]').click();
+      rows[0].paperOutdated = true;
+      rows[0].displayStatus = "paper_updated";
+      $("refreshBtn").click();
+      await wait(() => w.document.querySelector(".badge.paper_updated"));
+      assert($("combinedBtn").disabled, "Outdated paper results cannot be included as current reports");
+      assert($("stats").textContent.includes("Completed: 0"));
+      assert(w.document.querySelector('[data-action="report"]').textContent.includes("Earlier"));
       w.document.querySelector("[data-action=report]").click();
       assert($("reportDialog").open);
       assert($("reportContent").textContent.includes("Teacher total: 2 / 4"));
+      assert($("reportContent").textContent.includes("earlier question paper"));
       $("downloadPdfBtn").click();
       await wait(() => pdfSaved);
       $("reportDialog").close();
+      rows[0].paperOutdated = false;
+      rows[0].displayStatus = "completed";
+      $("refreshBtn").click();
+      await wait(() => !$("combinedBtn").disabled);
       $("combinedBtn").click();
       assert(
         $("reportContent").textContent.includes(

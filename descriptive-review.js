@@ -26,6 +26,7 @@
     reviewing: "Reviewing",
     needs_images: "Clearer Images Required",
     completed: "Completed",
+    paper_updated: "Question Paper Updated",
     failed: "Review Interrupted",
   };
   const esc = (v) =>
@@ -624,7 +625,7 @@
       if (
         revision &&
         !confirm(
-          "Replace this question paper? Existing completed reviews will keep their original paper version.",
+          "Replace this question paper? Only the latest PDF will be used. Earlier reports will be marked for review again.",
         )
       )
         return;
@@ -640,11 +641,12 @@
       );
       await request("/paper", { method: "POST", body: form });
       $("questionPaper").value = "";
-      const message =
-        "Question paper uploaded successfully. It is ready for student reviews.";
+      const message = revision
+        ? "Question paper replaced successfully. The latest PDF is active; earlier reports need a fresh review."
+        : "Question paper uploaded successfully. It is ready for student reviews.";
       notify(message, "success", "paperUploadStatus");
       notify(message, "success");
-      confirmSaved("Question paper uploaded successfully", message);
+      confirmSaved(revision ? "Question paper replaced successfully" : "Question paper uploaded successfully", message);
       try {
         await Promise.all([loadPaper(), loadQueue()]);
       } catch {
@@ -696,18 +698,18 @@
     const all = S.submissions;
     const count = (k) => all.filter((r) => r.displayStatus === k).length;
     $("stats").innerHTML =
-      `<span class="stat">Submitted: ${all.length}</span><span class="stat">Pending: ${count("pending") + count("awaiting_paper")}</span><span class="stat">In progress: ${count("queued") + count("reviewing")}</span><span class="stat">Completed: ${count("completed")}</span>`;
+      `<span class="stat">Submitted: ${all.length}</span><span class="stat">Pending: ${count("pending") + count("awaiting_paper") + count("paper_updated")}</span><span class="stat">In progress: ${count("queued") + count("reviewing")}</span><span class="stat">Completed: ${count("completed")}</span>`;
     const rows = all.filter(
       (r) => !$("status").value || r.displayStatus === $("status").value,
     );
     $("combinedBtn").disabled = !rows.some(
-      (r) => r.status === "completed" && r.report,
+      (r) => r.status === "completed" && r.report && !r.paperOutdated,
     );
     $("queue").innerHTML = rows.length
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.report ? "<p><strong>Teacher: " + esc(r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal) + " · AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">View / Download Review PDF</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Teacher: " + esc(r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal) + " · AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
@@ -840,7 +842,7 @@
           ? "<ul>" + a.map((s) => "<li>" + esc(s) + "</li>").join("") + "</ul>"
           : "<p>No specific observations recorded.</p>";
     $("reportContent").innerHTML =
-      `<h2>St. Patrick’s School</h2><p style="text-align:center">AI Descriptive Paper Review · ${esc(c.year)}</p><p><strong>${esc(c.studentName)} · Roll ${esc(c.roll || "—")}</strong><br>${esc(c.className)} · ${esc(c.sectionName)}<br>${esc(c.examName)} · ${esc(c.subject)}</p><div class="totals"><strong>Teacher ${r.teacherTotal === null ? "subtotal" : "total"}: ${esc(r.teacherTotal ?? r.teacherSubtotal)} / ${r.maxTotal}<br>AI ${r.provisional ? "provisional subtotal" : "total"}: ${esc(r.aiTotal ?? r.aiSubtotal)} / ${r.maxTotal}</strong>${r.aiTotal !== null && r.teacherTotal !== null ? "<br>AI − teacher: " + esc(Math.round((r.aiTotal - r.teacherTotal) * 100) / 100) : ""}${r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : ""}</div><p>${esc(r.summary)}</p><h3>Question-wise assessment</h3><table><colgroup><col style="width:10%"><col style="width:9%"><col style="width:11%"><col style="width:9%"><col style="width:61%"></colgroup><thead><tr><th>Q.</th><th>Max.</th><th>Teacher</th><th>AI</th><th>Explanation and evidence</th></tr></thead><tbody>${r.questions.map((q) => `<tr><td>${esc(q.number)}${q.counted ? "" : " (not counted)"}</td><td>${q.maxMarks}</td><td>${q.teacherMarks ?? "Unclear"}</td><td>${q.aiMarks ?? "Unscored"}</td><td>${esc(q.reason)}${q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : ""}<br><small>Page(s): ${esc(q.pages.join(", ") || "Not located")}</small></td></tr>`).join("")}</tbody></table><h3>Student’s strengths</h3>${list(r.strengths)}<h3>Areas for improvement</h3>${list(r.improvements)}<h3>Correction review</h3>${list(r.correctionReview)}<h3>Question-paper review</h3>${list(r.paperReview)}<p><small>${esc(r.criteriaSource)}<br>Question-paper version ${submission.paperRevision} · Answer-script version ${submission.revision}<br>Reviewed ${esc(date(submission.reviewedAt))} · ${esc(submission.model || "ChatGPT")}<br>Teacher marks and AI assessments are recorded separately. School marks have not been changed.</small></p>`;
+      `<h2>St. Patrick’s School</h2><p style="text-align:center">AI Descriptive Paper Review · ${esc(c.year)}</p><p><strong>${esc(c.studentName)} · Roll ${esc(c.roll || "—")}</strong><br>${esc(c.className)} · ${esc(c.sectionName)}<br>${esc(c.examName)} · ${esc(c.subject)}</p>${submission.paperOutdated ? '<p class="notice error">This report uses an earlier question paper. A fresh review is required for the latest assessment.</p>' : ""}<div class="totals"><strong>Teacher ${r.teacherTotal === null ? "subtotal" : "total"}: ${esc(r.teacherTotal ?? r.teacherSubtotal)} / ${r.maxTotal}<br>AI ${r.provisional ? "provisional subtotal" : "total"}: ${esc(r.aiTotal ?? r.aiSubtotal)} / ${r.maxTotal}</strong>${r.aiTotal !== null && r.teacherTotal !== null ? "<br>AI − teacher: " + esc(Math.round((r.aiTotal - r.teacherTotal) * 100) / 100) : ""}${r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : ""}</div><p>${esc(r.summary)}</p><h3>Question-wise assessment</h3><table><colgroup><col style="width:10%"><col style="width:9%"><col style="width:11%"><col style="width:9%"><col style="width:61%"></colgroup><thead><tr><th>Q.</th><th>Max.</th><th>Teacher</th><th>AI</th><th>Explanation and evidence</th></tr></thead><tbody>${r.questions.map((q) => `<tr><td>${esc(q.number)}${q.counted ? "" : " (not counted)"}</td><td>${q.maxMarks}</td><td>${q.teacherMarks ?? "Unclear"}</td><td>${q.aiMarks ?? "Unscored"}</td><td>${esc(q.reason)}${q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : ""}<br><small>Page(s): ${esc(q.pages.join(", ") || "Not located")}</small></td></tr>`).join("")}</tbody></table><h3>Student’s strengths</h3>${list(r.strengths)}<h3>Areas for improvement</h3>${list(r.improvements)}<h3>Correction review</h3>${list(r.correctionReview)}<h3>Question-paper review</h3>${list(r.paperReview)}<p><small>${esc(r.criteriaSource)}<br>Question-paper version ${submission.paperRevision} · Answer-script version ${submission.revision}<br>Reviewed ${esc(date(submission.reviewedAt))} · ${esc(submission.model || "ChatGPT")}<br>Teacher marks and AI assessments are recorded separately. School marks have not been changed.</small></p>`;
     $("reportDialog").showModal();
   }
   function combinedReport() {
@@ -848,6 +850,7 @@
       (r) =>
         r.status === "completed" &&
         r.report &&
+        !r.paperOutdated &&
         (!$("status").value || r.displayStatus === $("status").value),
     );
     if (!rows.length) return;

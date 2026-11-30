@@ -152,11 +152,40 @@ module.exports = function createReviewRouter({
     }
     return result;
   }
-  async function paperFor(c) {
+  async function paperFor(c, tx) {
+    const get = async (id) =>
+      tx ? decode(await tx.get(records.doc(id))) : read(id);
     return (
-      (await read(C.key("paper", c))) ||
-      (await read(C.key("paper", { ...c, sectionId: "*" })))
+      (await get(C.key("paper", c))) ||
+      (await get(C.key("paper", { ...c, sectionId: "*" })))
     );
+  }
+  function matchesPaper(script, paper) {
+    return !!paper && script.paperId === paper.id && script.paperRevision === paper.revision;
+  }
+  function paperState(script, paper) {
+    const paperOutdated = !!script.report && !matchesPaper(script, paper);
+    let displayStatus = script.status;
+    if (script.status === "pending" && !paper) displayStatus = "awaiting_paper";
+    if (script.status === "completed" && paperOutdated) displayStatus = "paper_updated";
+    return { paperOutdated, displayStatus };
+  }
+  function resetForPaper(script, paper) {
+    script.status = paper ? "queued" : "pending";
+    if (paper) {
+      script.paperId = paper.id;
+      script.paperRevision = paper.revision;
+    } else {
+      delete script.paperId;
+      delete script.paperRevision;
+    }
+    script.attempts = 0;
+    script.updatedAt = Date.now();
+    delete script.claim;
+    delete script.workerId;
+    delete script.leaseUntil;
+    delete script.failure;
+    return script;
   }
   async function saveFile(file, type) {
     const path = "descriptive-review/v1/" + crypto.randomUUID();
@@ -306,13 +335,18 @@ module.exports = function createReviewRouter({
         )
         .sort((a, b) => a.updatedAt - b.updatedAt);
       for (const row of rows) {
-        const result = await transaction(row.id, (old) => {
+        let paper = null;
+        const result = await transaction(row.id, async (old, tx) => {
+          paper = null;
           if (
             !old ||
             !["queued", "reviewing"].includes(old.status) ||
             (old.status === "reviewing" && old.leaseUntil > Date.now())
           )
             return null;
+          const latest = await paperFor(old.context, tx);
+          if (!matchesPaper(old, latest)) resetForPaper(old, latest);
+          if (!latest) return old;
           if ((old.attempts || 0) >= 3) {
             old.status = "failed";
             old.failure =
@@ -326,17 +360,10 @@ module.exports = function createReviewRouter({
           old.leaseUntil = Date.now() + 10 * 60000;
           old.attempts = (old.attempts || 0) + 1;
           old.updatedAt = Date.now();
+          paper = latest;
           return old;
         });
         if (result?.status === "reviewing") {
-          const paper = await read(result.paperId);
-          if (!paper || paper.revision !== result.paperRevision) {
-            result.status = "pending";
-            result.failure =
-              "Question paper changed. Please review using the latest paper.";
-            await write(result);
-            continue;
-          }
           job = {
             ...result,
             paper: {
@@ -375,12 +402,11 @@ module.exports = function createReviewRouter({
     asyncRoute(async (req, res) => {
       const worker = await workerAuth(req),
         r = await claimed(req, worker);
+      const paper = await paperFor(r.context);
+      if (!matchesPaper(r, paper)) C.fail("Question paper changed. The latest paper must be used.", 409);
       let file;
       if (req.body.paper === true) {
-        const p = await read(r.paperId);
-        if (p?.revision !== r.paperRevision)
-          C.fail("Question paper changed.", 409);
-        file = p.file;
+        file = paper.file;
       } else {
         if (!Number.isInteger(req.body.page)) C.fail("Invalid page.");
         file = r.pages[req.body.page];
@@ -396,8 +422,9 @@ module.exports = function createReviewRouter({
         r = await claimed(req, worker),
         rubric = C.validateRubric(req.body.rubric);
       let actual;
-      await transaction(r.paperId, (old) => {
-        if (!old || old.revision !== r.paperRevision)
+      await transaction(r.paperId, async (old, tx) => {
+        const latest = await paperFor(r.context, tx);
+        if (!old || old.revision !== r.paperRevision || !matchesPaper(r, latest))
           C.fail("Question paper changed.", 409);
         actual = old.rubric || rubric;
         old.rubric = actual;
@@ -410,16 +437,10 @@ module.exports = function createReviewRouter({
     "/worker/jobs/:id/complete",
     asyncRoute(async (req, res) => {
       const worker = await workerAuth(req),
-        r = await claimed(req, worker),
-        paper = await read(r.paperId);
-      if (!paper || paper.revision !== r.paperRevision || !paper.rubric)
-        C.fail("Question paper changed or marking criteria are missing.", 409);
-      const report = C.validateReport(
-        req.body.report,
-        paper.rubric,
-        r.pages.length,
-      );
-      await transaction(r.id, (old) => {
+        r = await claimed(req, worker);
+      let paperChanged = false;
+      await transaction(r.id, async (old, tx) => {
+        paperChanged = false;
         if (
           !old ||
           old.revision !== r.revision ||
@@ -427,7 +448,13 @@ module.exports = function createReviewRouter({
           old.status !== "reviewing"
         )
           C.fail("Submission changed during review.", 409);
-        old.report = report;
+        const latest = await paperFor(old.context, tx);
+        if (!matchesPaper(old, latest)) {
+          paperChanged = true;
+          return resetForPaper(old, latest);
+        }
+        if (!latest.rubric) C.fail("Marking criteria are missing.", 409);
+        old.report = C.validateReport(req.body.report, latest.rubric, old.pages.length);
         old.model = C.text(req.body.model, 120);
         old.reviewedAt = Date.now();
         old.updatedAt = Date.now();
@@ -437,6 +464,8 @@ module.exports = function createReviewRouter({
         delete old.leaseUntil;
         return old;
       });
+      if (paperChanged)
+        C.fail("Question paper changed. Review has been queued with the latest paper.", 409);
       res.json({ ok: true });
     }),
   );
@@ -445,8 +474,10 @@ module.exports = function createReviewRouter({
     asyncRoute(async (req, res) => {
       const worker = await workerAuth(req),
         r = await claimed(req, worker);
-      await transaction(r.id, (old) => {
+      await transaction(r.id, async (old, tx) => {
         if (old?.claim !== r.claim) C.fail("Submission changed.", 409);
+        const latest = await paperFor(old.context, tx);
+        if (!matchesPaper(old, latest)) return resetForPaper(old, latest);
         old.status = "failed";
         old.failure = C.text(req.body.message, 500);
         old.updatedAt = Date.now();
@@ -569,7 +600,7 @@ module.exports = function createReviewRouter({
           ? records.where("kind", "==", "script")
           : records.where("ownerUid", "==", req.user.uid)
       ).get();
-      const rows = [];
+      const rows = [], papers = new Map();
       for (const doc of s.docs) {
         const r = decode(doc);
         if (!r || r.kind !== "script" || !C.canRead(req.user, r)) continue;
@@ -579,13 +610,14 @@ module.exports = function createReviewRouter({
           )
         )
           continue;
-        let displayStatus = r.status;
-        if (r.status === "pending" && !(await paperFor(r.context)))
-          displayStatus = "awaiting_paper";
+        const paperKey = C.key("paper", r.context);
+        if (!papers.has(paperKey)) papers.set(paperKey, paperFor(r.context));
+        const { displayStatus, paperOutdated } = paperState(r, await papers.get(paperKey));
         if (req.query.status && displayStatus !== req.query.status) continue;
         rows.push({
           ...r,
           displayStatus,
+          paperOutdated,
           claim: undefined,
           workerId: undefined,
         });
@@ -733,7 +765,7 @@ module.exports = function createReviewRouter({
     "/submissions/:id",
     asyncRoute(async (req, res) => {
       const { claim, workerId, ...submission } = await getScript(req);
-      res.json({ submission });
+      res.json({ submission: { ...submission, ...paperState(submission, await paperFor(submission.context)) } });
     }),
   );
   router.get(
@@ -749,7 +781,8 @@ module.exports = function createReviewRouter({
     "/submissions/:id/history",
     asyncRoute(async (req, res) => {
       const current = await getScript(req),
-        s = await records.where("kind", "==", "script_history").get();
+        s = await records.where("kind", "==", "script_history").get(),
+        latest = await paperFor(current.context);
       res.json({
         versions: s.docs
           .map(decode)
@@ -767,6 +800,7 @@ module.exports = function createReviewRouter({
             paperRevision: r.paperRevision,
             model: r.model,
             archivedReason: r.archivedReason,
+            paperOutdated: paperState(r, latest).paperOutdated,
             status: r.status,
             report: r.report || null,
           }))
@@ -797,11 +831,13 @@ module.exports = function createReviewRouter({
           "Connect the Academic In-charge’s review computer first. No AI review has started.",
           503,
         );
-      await transaction(r.id, (old, tx) => {
+      await transaction(r.id, async (old, tx) => {
         if (old && !C.canRead(req.user, old))
           C.fail("You can only review your own submissions.", 403);
         if (!old || old.revision !== Number(req.body.revision))
           C.fail("Submission changed. Refresh first.", 409);
+        const latest = await paperFor(old.context, tx);
+        if (!latest) C.fail("Upload the matching question-paper PDF first.", 409);
         if (["queued", "reviewing"].includes(old.status))
           C.fail(
             "This version is already queued or being reviewed.",
@@ -831,8 +867,8 @@ module.exports = function createReviewRouter({
           delete old.leaseUntil;
         }
         old.status = "queued";
-        old.paperId = paper.id;
-        old.paperRevision = paper.revision;
+        old.paperId = latest.id;
+        old.paperRevision = latest.revision;
         old.attempts = 0;
         old.reviewRequestedBy = req.user.email;
         old.reviewRequestedByUid = req.user.uid;
