@@ -10,7 +10,7 @@ import {
   revoke,
   models,
 } from "./chatgpt.mjs";
-import { reviewJob } from "./review.mjs";
+import { reviewJob, chooseReviewModel } from "./review.mjs";
 const BASE =
   "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/descriptive-reviews";
 const PORT = Number(process.env.CAMPUS_REVIEW_PORT || 14551),
@@ -49,7 +49,10 @@ let pending = null,
   lastMessage = "Connect your ChatGPT plan and enter the school pairing code.",
   catalog = [],
   busy = false,
-  refreshPromise = null;
+  refreshPromise = null,
+  catalogPromise = null,
+  catalogUpdatedAt = 0,
+  catalogPublishedAt = 0;
 const active = () => cfg.profiles.find((p) => p.client_id === cfg.active);
 async function token() {
   if (refreshPromise) return refreshPromise;
@@ -97,16 +100,28 @@ async function call(route, body, binary = false) {
   return binary ? r.arrayBuffer() : r.json();
 }
 async function updateCatalog() {
-  catalog = await models(await token());
-  if (!catalog.length)
-    throw Error(
-      "No models are available under this account’s authorised plan.",
-    );
-  if (!catalog.some((m) => m.id === cfg.model)) {
-    cfg.model =
-      catalog.find((m) => m.id === "gpt-6.2-sol")?.id || catalog[0].id;
-    await save();
-  }
+  if (catalogPromise) return catalogPromise;
+  catalogPromise = (async () => {
+    catalog = await models(await token());
+    if (!catalog.length)
+      throw Error("No models are available under this account’s authorised plan.");
+    if (!catalog.some((m) => m.id === cfg.model)) {
+      cfg.model = catalog[0].id;
+      await save();
+    }
+    catalogUpdatedAt = Date.now();
+    await publishCatalog();
+  })();
+  try { return await catalogPromise; }
+  finally { catalogPromise = null; }
+}
+async function publishCatalog() {
+  if (!cfg.workerCredential) return;
+  await call("/worker/catalog", {
+    models: catalog, defaultModel: cfg.model,
+    ready: !!active() && catalog.length > 0,
+  });
+  catalogPublishedAt = Date.now();
 }
 const escape = (v) =>
   String(v ?? "").replace(
@@ -117,7 +132,7 @@ const escape = (v) =>
       ],
   );
 function page() {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Campus Connect Review Computer</title><style>body{font-family:system-ui;background:#f2f6fa;color:#17334d;margin:30px auto;padding:0 18px;max-width:780px}section{background:white;padding:23px;border-radius:14px;margin:20px 0;border:1px solid #dce6ef}h1{font-size:25px}button,input,select{font:inherit;padding:11px;border-radius:8px;border:1px solid #c5d5e5;margin:5px 4px 5px 0}button{cursor:pointer;background:#164d80;color:white}input{width:min(95%,560px)}p{line-height:1.55}small{color:#5a7186}#message{white-space:pre-wrap}a{color:#164d80}</style></head><body><h1>Campus Connect · Review Computer</h1><p>Academic In-charge’s personal review client. Teachers submit scripts in Campus Connect; you start reviews from your school account.</p><section><h2>ChatGPT plan</h2><p id="account"></p><label>Saved account <select id="profile"></select></label><div><button id="signin">Continue with ChatGPT</button><button id="add">Add another account</button><button id="signout">Sign out</button></div><label>Review model <select id="model"></select></label><p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener">Manage ChatGPT usage</a></p></section><section><h2>School pairing</h2><p>On the Academic In-charge page, choose <strong>Connect Review Computer</strong>. Enter its one-time code here.</p><input id="code" autocomplete="off" placeholder="One-time school pairing code"><button id="pair">Pair this computer</button><p id="paired"></p></section><section><h2>Review status</h2><p id="message"></p><small>Keep this program running while reviewing. Your ChatGPT credentials stay in protected storage on this computer. This client uses your authorised ChatGPT allowance and has no API-key fallback.</small></section><script nonce="${nonce}">const token=${JSON.stringify(nonce)};async function api(route,body={}){const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json','X-Local-Control':token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d;}async function state(){const r=await api('/state');document.getElementById('account').textContent=r.email?'Using ChatGPT plan · '+r.email:'ChatGPT is not connected.';document.getElementById('paired').textContent=r.paired?'School pairing active.':'School pairing not connected.';document.getElementById('message').textContent=r.message;for(const[id,rows,value]of[['profile',r.profiles,r.active],['model',r.models,r.model]]){const el=document.getElementById(id);el.replaceChildren();for(const row of rows)el.add(new Option(row.name,row.id));el.value=value||'';el.disabled=r.busy;}}async function run(fn){try{await fn();await state();}catch(e){document.getElementById('message').textContent=e.message;}}document.getElementById('signin').onclick=()=>run(async()=>{const d=await api('/signin');location.assign(d.url);});document.getElementById('add').onclick=()=>run(async()=>{const d=await api('/signin',{newAccount:true});location.assign(d.url);});document.getElementById('profile').onchange=e=>run(()=>api('/select',{id:e.target.value}));document.getElementById('model').onchange=e=>run(()=>api('/model',{id:e.target.value}));document.getElementById('signout').onclick=()=>run(()=>api('/signout'));document.getElementById('pair').onclick=()=>run(async()=>{await api('/pair',{code:document.getElementById('code').value.trim()});document.getElementById('code').value='';});state().catch(e=>document.getElementById('message').textContent=e.message);setInterval(()=>state().catch(()=>{}),5000);</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Campus Connect Review Computer</title><style>body{font-family:system-ui;background:#f2f6fa;color:#17334d;margin:30px auto;padding:0 18px;max-width:780px}section{background:white;padding:23px;border-radius:14px;margin:20px 0;border:1px solid #dce6ef}h1{font-size:25px}button,input,select{font:inherit;padding:11px;border-radius:8px;border:1px solid #c5d5e5;margin:5px 4px 5px 0}button{cursor:pointer;background:#164d80;color:white}input{width:min(95%,560px)}p{line-height:1.55}small{color:#5a7186}#message{white-space:pre-wrap}a{color:#164d80}</style></head><body><h1>Campus Connect · Review Computer</h1><p>Academic In-charge’s personal review client. Teachers submit scripts and start reviews in Campus Connect; this computer processes the queue.</p><section><h2>ChatGPT plan</h2><p id="account"></p><label>Saved account <select id="profile"></select></label><div><button id="signin">Continue with ChatGPT</button><button id="add">Add another account</button><button id="signout">Sign out</button></div><label>Default review model <select id="model"></select></label><p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener">Manage ChatGPT usage</a></p></section><section><h2>School pairing</h2><p>On the Academic In-charge page, choose <strong>Connect Review Computer</strong>. Enter its one-time code here.</p><input id="code" autocomplete="off" placeholder="One-time school pairing code"><button id="pair">Pair this computer</button><p id="paired"></p></section><section><h2>Review status</h2><p id="message"></p><small>Keep this program running while reviewing. Your ChatGPT credentials stay in protected storage on this computer. This client uses your authorised ChatGPT allowance and has no API-key fallback.</small></section><script nonce="${nonce}">const token=${JSON.stringify(nonce)};async function api(route,body={}){const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json','X-Local-Control':token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d;}async function state(){const r=await api('/state');document.getElementById('account').textContent=r.email?'Using ChatGPT plan · '+r.email:'ChatGPT is not connected.';document.getElementById('paired').textContent=r.paired?'School pairing active.':'School pairing not connected.';document.getElementById('message').textContent=r.message;for(const[id,rows,value]of[['profile',r.profiles,r.active],['model',r.models,r.model]]){const el=document.getElementById(id);el.replaceChildren();for(const row of rows)el.add(new Option(row.name,row.id));el.value=value||'';el.disabled=r.busy;}}async function run(fn){try{await fn();await state();}catch(e){document.getElementById('message').textContent=e.message;}}document.getElementById('signin').onclick=()=>run(async()=>{const d=await api('/signin');location.assign(d.url);});document.getElementById('add').onclick=()=>run(async()=>{const d=await api('/signin',{newAccount:true});location.assign(d.url);});document.getElementById('profile').onchange=e=>run(()=>api('/select',{id:e.target.value}));document.getElementById('model').onchange=e=>run(()=>api('/model',{id:e.target.value}));document.getElementById('signout').onclick=()=>run(()=>api('/signout'));document.getElementById('pair').onclick=()=>run(async()=>{await api('/pair',{code:document.getElementById('code').value.trim()});document.getElementById('code').value='';});state().catch(e=>document.getElementById('message').textContent=e.message);setInterval(()=>state().catch(()=>{}),5000);</script></body></html>`;
 }
 async function body(req) {
   let s = "";
@@ -212,6 +227,8 @@ const server = http.createServer(async (req, res) => {
       if (!cfg.profiles.some((p) => p.client_id === data.id))
         throw Error("Unknown saved account.");
       cfg.active = data.id;
+      catalog = [];
+      catalogUpdatedAt = 0;
       await save();
       await updateCatalog();
       json({ ok: true });
@@ -222,6 +239,7 @@ const server = http.createServer(async (req, res) => {
         throw Error("Choose a model available to this ChatGPT account.");
       cfg.model = data.id;
       await save();
+      await publishCatalog();
       json({ ok: true });
       return;
     }
@@ -240,6 +258,7 @@ const server = http.createServer(async (req, res) => {
       cfg.model = "";
       catalog = [];
       await save();
+      await publishCatalog();
       lastMessage = warning || "Signed out. Reviews are paused.";
       json({ ok: true });
       return;
@@ -261,6 +280,7 @@ const server = http.createServer(async (req, res) => {
       if (!r.ok) throw Error(d.error || "School pairing failed.");
       cfg.workerCredential = d.credential;
       await save();
+      await publishCatalog();
       lastMessage =
         "Connected. Start Review and Analyse from the Academic In-charge queue.";
       json({ ok: true });
@@ -291,18 +311,22 @@ if (active())
     lastMessage = e.message;
   });
 async function tick() {
-  if (busy || !active() || !cfg.workerCredential || !cfg.model) return;
+  if (busy || !active() || !cfg.workerCredential) return;
   busy = true;
   let heartbeat;
   try {
     await token();
+    if (!cfg.model || Date.now() - catalogUpdatedAt > 60000) await updateCatalog();
+    else if (Date.now() - catalogPublishedAt > 60000) await publishCatalog();
     const { job } = await call("/worker/poll", {});
     if (!job) {
       lastMessage =
-        "Connected · Waiting for the Academic In-charge to start a review.";
+        "Connected · Waiting for a teacher or the Academic In-charge to start a review.";
       return;
     }
     currentJob = job;
+    await updateCatalog();
+    const reviewModel = chooseReviewModel(job.requestedModel, catalog, cfg.model);
     lastMessage =
       "Reviewing " + job.context.studentName + " · " + job.context.subject;
     heartbeat = setInterval(
@@ -316,7 +340,7 @@ async function tick() {
       job,
       call,
       accessToken: token,
-      model: cfg.model,
+      model: reviewModel,
       progress: (message) => {
         lastMessage = job.context.studentName + " · " + message;
       },
@@ -324,7 +348,7 @@ async function tick() {
     await call("/worker/jobs/" + job.id + "/complete", {
       claim: job.claim,
       report,
-      model: cfg.model,
+      model: reviewModel,
     });
     lastMessage = "Review completed. The PDF is available in Campus Connect.";
   } catch (e) {

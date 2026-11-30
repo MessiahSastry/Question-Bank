@@ -282,6 +282,13 @@ module.exports = function createReviewRouter({
       C.fail("Review job has changed or its lease expired.", 409);
     return r;
   }
+  async function onlineWorkers() {
+    const snap = await records.where("kind", "==", "worker").get();
+    return snap.docs.map(decode).filter((w) =>
+      w?.kind === "worker" && !w.revoked && w.ready !== false &&
+      w.expiresAt > Date.now() && w.lastSeen > Date.now() - 45000,
+    ).sort((a, b) => b.lastSeen - a.lastSeen);
+  }
   router.post(
     "/pair/complete",
     asyncRoute(async (req, res) => {
@@ -320,16 +327,34 @@ module.exports = function createReviewRouter({
     }),
   );
   router.post(
-    "/worker/poll",
+    "/worker/catalog",
     asyncRoute(async (req, res) => {
       const worker = await workerAuth(req),
-        snap = await records.where("kind", "==", "script").get();
+        catalog = C.validateReviewModels(req.body);
+      await transaction(worker.id, (old) => {
+        if (!old || old.revoked || old.expiresAt < Date.now())
+          C.fail("Review computer pairing has expired.", 401);
+        Object.assign(old, catalog, {
+          modelSelectionSupported: true, modelsUpdatedAt: Date.now(),
+        });
+        return old;
+      });
+      res.json({ ok: true });
+    }),
+  );
+  router.post(
+    "/worker/poll",
+    asyncRoute(async (req, res) => {
+      const worker = await workerAuth(req);
+      if (worker.ready === false) { res.json({ job: null }); return; }
+      const snap = await records.where("kind", "==", "script").get();
       let job = null;
       const rows = snap.docs
         .map(decode)
         .filter(
           (r) =>
             r?.kind === "script" &&
+            (!r.requestedModel || worker.modelSelectionSupported) &&
             (r.status === "queued" ||
               (r.status === "reviewing" && r.leaseUntil < Date.now())),
         )
@@ -340,10 +365,20 @@ module.exports = function createReviewRouter({
           paper = null;
           if (
             !old ||
+            (old.requestedModel && !worker.modelSelectionSupported) ||
             !["queued", "reviewing"].includes(old.status) ||
             (old.status === "reviewing" && old.leaseUntil > Date.now())
           )
             return null;
+          if (old.requestedWorkerId && old.requestedWorkerId !== worker.id) {
+            const target = decode(await tx.get(records.doc(old.requestedWorkerId))),
+              canRun = worker.models?.some((m) => m.id === old.requestedModel),
+              targetReady = target && !target.revoked && target.ready !== false &&
+                target.expiresAt > Date.now() && target.lastSeen > Date.now() - 45000 &&
+                target.models?.some((m) => m.id === old.requestedModel);
+            if (!canRun && targetReady) return null;
+            old.requestedWorkerId = worker.id;
+          }
           const latest = await paperFor(old.context, tx);
           if (!matchesPaper(old, latest)) resetForPaper(old, latest);
           if (!latest) return old;
@@ -454,8 +489,11 @@ module.exports = function createReviewRouter({
           return resetForPaper(old, latest);
         }
         if (!latest.rubric) C.fail("Marking criteria are missing.", 409);
+        const model = C.text(req.body.model, 120);
+        if (old.requestedModel && old.requestedModel !== model)
+          C.fail("The selected review model was not used. Update the review computer and try again.", 409);
         old.report = C.validateReport(req.body.report, latest.rubric, old.pages.length);
-        old.model = C.text(req.body.model, 120);
+        old.model = model;
         old.reviewedAt = Date.now();
         old.updatedAt = Date.now();
         old.status = "completed";
@@ -493,22 +531,20 @@ module.exports = function createReviewRouter({
   router.get(
     "/session",
     asyncRoute(async (req, res) => {
-      let workers = [];
-      if (C.isInCharge(req.user)) {
-        const s = await records.where("kind", "==", "worker").get();
-        workers = s.docs
-          .map(decode)
-          .filter(
-            (r) =>
-              r?.kind === "worker" && !r.revoked && r.expiresAt > Date.now(),
-          )
-          .map((r) => ({ lastSeen: r.lastSeen, expiresAt: r.expiresAt }));
-      }
+      const activeWorkers = await onlineWorkers(), modelMap = new Map();
+      for (const w of activeWorkers)
+        if (w.modelSelectionSupported)
+          for (const model of w.models || [])
+            if (!modelMap.has(model.id)) modelMap.set(model.id, model);
       res.json({
         inCharge: C.isInCharge(req.user),
         email: req.user.email,
-        workerOnline: workers.some((w) => w.lastSeen > Date.now() - 45000),
-        workers,
+        workerOnline: activeWorkers.length > 0,
+        models: [...modelMap.values()],
+        defaultModel: activeWorkers.find((w) => w.modelSelectionSupported)?.defaultModel || "",
+        modelSelectionSupported: modelMap.size > 0,
+        workers: C.isInCharge(req.user)
+          ? activeWorkers.map((w) => ({ lastSeen: w.lastSeen, expiresAt: w.expiresAt })) : [],
       });
     }),
   );
@@ -815,22 +851,18 @@ module.exports = function createReviewRouter({
         paper = await paperFor(r.context),
         again = req.body.again === true;
       if (!paper) C.fail("Upload the matching question-paper PDF first.", 409);
-      const s = await records.where("kind", "==", "worker").get();
-      if (
-        !s.docs
-          .map(decode)
-          .some(
-            (w) =>
-              w?.kind === "worker" &&
-              !w.revoked &&
-              w.expiresAt > Date.now() &&
-              w.lastSeen > Date.now() - 45000,
-          )
-      )
+      const workers = await onlineWorkers();
+      if (!workers.length)
         C.fail(
           "Connect the Academic In-charge’s review computer first. No AI review has started.",
           503,
         );
+      const requestedModel = req.body.model ? C.text(req.body.model, 120) : "",
+        selectedWorker = requestedModel ? workers.find((w) =>
+          w.modelSelectionSupported && w.models?.some((m) => m.id === requestedModel),
+        ) : null;
+      if (requestedModel && !selectedWorker)
+        C.fail("That review model is no longer available. Refresh the model list and choose another.", 409);
       await transaction(r.id, async (old, tx) => {
         if (old && !C.canRead(req.user, old))
           C.fail("You can only review your own submissions.", 403);
@@ -838,6 +870,13 @@ module.exports = function createReviewRouter({
           C.fail("Submission changed. Refresh first.", 409);
         const latest = await paperFor(old.context, tx);
         if (!latest) C.fail("Upload the matching question-paper PDF first.", 409);
+        if (selectedWorker) {
+          const available = decode(await tx.get(records.doc(selectedWorker.id)));
+          if (!available || available.revoked || available.ready === false ||
+              available.expiresAt < Date.now() || available.lastSeen < Date.now() - 45000 ||
+              !available.models?.some((m) => m.id === requestedModel))
+            C.fail("The selected model or review computer is unavailable. Refresh and try again.", 409);
+        }
         if (["queued", "reviewing"].includes(old.status))
           C.fail(
             "This version is already queued or being reviewed.",
@@ -870,6 +909,13 @@ module.exports = function createReviewRouter({
         old.paperId = latest.id;
         old.paperRevision = latest.revision;
         old.attempts = 0;
+        if (requestedModel) {
+          old.requestedModel = requestedModel;
+          old.requestedWorkerId = selectedWorker.id;
+        } else {
+          delete old.requestedModel;
+          delete old.requestedWorkerId;
+        }
         old.reviewRequestedBy = req.user.email;
         old.reviewRequestedByUid = req.user.uid;
         old.updatedAt = Date.now();

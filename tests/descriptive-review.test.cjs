@@ -72,6 +72,17 @@ test("identity keeps subjects, sections, exams and students separate", () => {
     assert.notEqual(C.key("script", { ...c, [k]: v }), base);
   assert.throws(() => C.context({ ...c, classId: "7/other" }));
 });
+test("review models are validated from the connected account catalog", () => {
+  const value = C.validateReviewModels({ models: [
+    { id: "future-model", name: "Future model" }, { id: "future-model", name: "Duplicate" },
+  ], defaultModel: "future-model", ready: true });
+  assert.equal(value.models.length, 1);
+  assert.equal(value.defaultModel, "future-model");
+  assert.equal(value.ready, true);
+  assert.throws(() => C.validateReviewModels({ models: [{ id: "one" }], defaultModel: "unknown" }));
+  assert.throws(() => C.validateReviewModels({ models: Array(101).fill({ id: "one" }) }));
+  assert.equal(C.validateReviewModels({ models: [], ready: true }).ready, false);
+});
 test("exam resolver follows group, class and section precedence", () => {
   const rows = C.mergeExams(
     [{ id: "SA1", name: "SA1", subjects: ["English"] }],
@@ -427,12 +438,20 @@ test("authenticated submission, owner controls, replacement history and complete
     "Teacher requests also require an available review computer",
   );
   const code = (await call("/pair", "owner", {})).value.code,
-    pair = await call("/pair/complete", null, { code }),
-    credential = pair.value.credential;
+    pair = await call("/pair/complete", null, { code });
+  let credential = pair.value.credential;
   assert.equal(pair.status, 200);
   assert.equal((await call("/pair/complete", null, { code })).status, 401);
+  const modelCatalog = { models: [{ id: "test-model", name: "Model One" }, { id: "test-model-2", name: "Model Two" }], defaultModel: "test-model", ready: true };
+  assert.equal((await call("/worker/catalog", "teacher", modelCatalog)).status, 401);
+  assert.equal((await call("/worker/catalog", credential, modelCatalog)).status, 200);
+  const teacherSession = (await call("/session", "teacher")).value;
+  assert.equal(teacherSession.workerOnline, true);
+  assert.deepEqual(teacherSession.models, modelCatalog.models);
+  assert.equal(teacherSession.workers.length, 0);
+  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 1, model: "unknown-model" })).status, 409);
   assert.equal(
-    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
+    (await call("/submissions/" + sid + "/review", "teacher", { revision: 1, model: "test-model" }))
       .status,
     200,
   );
@@ -447,8 +466,16 @@ test("authenticated submission, owner controls, replacement history and complete
     "Repeated taps cannot queue the same version twice",
   );
   assert.equal((await call("/paper", "owner", paper(context, true, 1, "Queued corrected paper"))).status, 200);
+  assert.equal((await call("/worker/catalog", credential, { ...modelCatalog, ready: false })).status, 200);
+  assert.equal((await call("/worker/poll", credential, {})).value.job, null);
+  const replacementCode = (await call("/pair", "owner", {})).value.code;
+  const replacementPair = await call("/pair/complete", null, { code: replacementCode });
+  credential = replacementPair.value.credential;
+  assert.equal((await call("/worker/catalog", credential, modelCatalog)).status, 200);
   let job = (await call("/worker/poll", credential, {})).value.job;
   assert.equal(job.id, sid);
+  assert.equal(job.requestedModel, "test-model");
+  assert.equal(job.requestedWorkerId, "worker_" + credential.split(".")[1], "A replacement review computer can continue the selected-model job");
   assert.equal(job.paper.revision, 2, "A queued review picks up the latest replacement");
   assert.equal(
     (await call("/submissions", "teacher", script(context, 1))).status,
@@ -531,6 +558,9 @@ test("authenticated submission, owner controls, replacement history and complete
     (await call("/submissions/" + sid)).value.submission.status,
     "reviewing",
   );
+  assert.equal((await call("/worker/jobs/" + sid + "/complete", credential, {
+    claim: job.claim, model: "wrong-model", report,
+  })).status, 409, "A different model cannot be reported as the selected model");
   assert.equal(
     (
       await call("/worker/jobs/" + sid + "/complete", credential, {
@@ -554,6 +584,13 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(outdated.displayStatus, "paper_updated");
   assert.equal(outdated.paperOutdated, true);
   assert.equal(outdated.report.aiTotal, 8, "Earlier reports are retained as historical results");
+  assert.equal((await call("/worker/catalog", credential, {
+    models: [{ id: "test-model-2", name: "Model Two" }], defaultModel: "test-model-2", ready: true,
+  })).status, 200);
+  assert.deepEqual((await call("/session")).value.models.map((m) => m.id), ["test-model-2"]);
+  assert.equal((await call("/submissions/" + sid + "/review", "teacher", {
+    revision: 1, again: true, model: "test-model",
+  })).status, 409, "Removed models cannot start another review");
   assert.equal((await call("/submissions?status=paper_updated")).value.submissions.length, 1);
   assert.equal((await call("/submissions?status=completed")).value.submissions.length, 0);
   assert.equal(
@@ -567,8 +604,8 @@ test("authenticated submission, owner controls, replacement history and complete
     "A teacher cannot re-review another teacher’s submission",
   );
   const repeated = await Promise.all([
-    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true }),
-    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true }),
+    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true, model: "test-model-2" }),
+    call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true, model: "test-model-2" }),
   ]);
   assert.deepEqual(repeated.map((r) => r.status).sort(), [200, 409]);
   const reviewingAgain = (await call("/submissions/" + sid)).value.submission;
@@ -586,6 +623,7 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/submissions/" + sid + "/history", "other")).status, 403);
   const againJob = (await call("/worker/poll", credential, {})).value.job;
   assert.equal(againJob.revision, 2);
+  assert.equal(againJob.requestedModel, "test-model-2");
   assert.equal(againJob.paper.revision, 2, "Re-review uses only the final corrected question paper");
   assert.equal(againJob.paper.rubric, null);
   assert.equal((await call("/worker/jobs/" + sid + "/rubric", credential, { claim: againJob.claim, rubric })).status, 200);
@@ -604,7 +642,7 @@ test("authenticated submission, owner controls, replacement history and complete
   );
   assert.equal((await call("/submissions/" + sid)).value.submission.status, "failed");
   assert.equal((await call("/submissions/" + sid + "/history")).value.versions[0].report.aiTotal, 8);
-  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2 })).status, 200);
+  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2, model: "test-model-2" })).status, 200);
   const retryJob = (await call("/worker/poll", credential, {})).value.job;
   const freshReport = structuredClone(report);
   freshReport.questions[0].aiMarks = 2;

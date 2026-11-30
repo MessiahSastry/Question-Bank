@@ -18,6 +18,11 @@
     queueRequest: 0,
     urls: [],
     currentReport: null,
+    models: [],
+    defaultModel: "",
+    lastReviewModel: "",
+    pendingReview: null,
+    reviewStarting: false,
   };
   const statusNames = {
     awaiting_paper: "Awaiting Question Paper",
@@ -126,7 +131,7 @@
   }
   function mountDropdowns() {
     if (!$("reviewSchoolHeader")) return;
-    for (const select of document.querySelectorAll("main select")) {
+    for (const select of document.querySelectorAll("main select, #modelDialog select")) {
       const label = document.querySelector('label[for="' + select.id + '"]');
       const host = document.createElement("div");
       host.className = "cdrop";
@@ -669,6 +674,8 @@
     const data = await request("/session");
     S.inCharge = data.inCharge;
     S.online = data.workerOnline;
+    S.models = data.models || [];
+    S.defaultModel = data.defaultModel || "";
     $("account").textContent =
       (S.inCharge ? "Academic In-charge · " : "Teacher · ") + data.email;
     $("inChargePanel").hidden = !S.inCharge;
@@ -709,10 +716,74 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Teacher: " + esc(r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal) + " · AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(r.failure) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>AI: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Waiting for the Academic In-charge’s question-paper PDF"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
+  }
+  function modelChoices(preferred = "") {
+    const selected = [preferred, S.lastReviewModel, S.defaultModel]
+      .find((id) => S.models.some((m) => m.id === id)) || S.models[0]?.id || "";
+    options("reviewModel", S.models, S.models.length ? "Select review model" : "Use review computer’s current model", selected);
+    $("reviewModel").disabled = S.reviewStarting || !S.models.length;
+    $("startReviewBtn").disabled = S.reviewStarting || !S.online;
+    $("modelHelp").textContent = !S.online
+      ? "The review computer is offline. Start it, then refresh the model list."
+      : S.models.length
+        ? "Choose an available model for this review."
+        : "Update the laptop review program to choose specific models here. Until then, reviews use its current model.";
+    dropdowns.get("reviewModel")?.sync();
+  }
+  async function chooseModel(submission, again) {
+    await session();
+    S.pendingReview = { submission, again };
+    $("modelError").hidden = true;
+    $("reviewTarget").textContent = submission.context.studentName + " · " +
+      submission.context.examName + " · " + submission.context.subject;
+    modelChoices(submission.requestedModel || submission.model);
+    $("modelDialog").showModal();
+  }
+  async function startReview() {
+    if (!S.pendingReview || S.reviewStarting) return;
+    const { submission: r, again } = S.pendingReview,
+      model = $("reviewModel").value;
+    if (S.models.length && !S.models.some((m) => m.id === model)) {
+      notify("Choose an available review model.", "error", "modelError");
+      return;
+    }
+    S.reviewStarting = true;
+    $("modelError").hidden = true;
+    $("startReviewBtn").disabled = true;
+    $("refreshModelsBtn").disabled = true;
+    $("cancelModelBtn").disabled = true;
+    $("reviewModel").disabled = true;
+    dropdowns.get("reviewModel")?.sync();
+    try {
+      await request("/submissions/" + r.id + "/review", {
+        method: "POST", body: { revision: r.revision, again, ...(model ? { model } : {}) },
+      });
+      S.lastReviewModel = model;
+      S.pendingReview = null;
+      $("modelDialog").close();
+      notify("Review queued for the school’s connected ChatGPT review computer.", "success");
+      confirmSaved(
+        again ? "Sent for AI review again" : "Sent for AI review",
+        again
+          ? "A fresh review has been queued using the uploaded answer pages. Your earlier report is available under Previous Versions."
+          : "This paper has been queued for automatic review. The report will appear here when it is complete.",
+      );
+      try { await loadQueue(); }
+      catch { notify("Review queued successfully. Click Refresh to update its status.", "success"); }
+    } catch (e) {
+      notify(e.message, "error", "modelError");
+    } finally {
+      S.reviewStarting = false;
+      $("startReviewBtn").disabled = !S.online;
+      $("refreshModelsBtn").disabled = false;
+      $("cancelModelBtn").disabled = false;
+      $("reviewModel").disabled = !S.models.length;
+      dropdowns.get("reviewModel")?.sync();
+    }
   }
   async function queueAction(event) {
     const button = event.target.closest("[data-action]");
@@ -749,29 +820,7 @@
         }
         case "review":
         case "review-again": {
-          const again = button.dataset.action === "review-again";
-          await request("/submissions/" + r.id + "/review", {
-            method: "POST",
-            body: { revision: r.revision, again },
-          });
-          notify(
-            "Review queued for the school’s connected ChatGPT review computer.",
-            "success",
-          );
-          confirmSaved(
-            again ? "Sent for AI review again" : "Sent for AI review",
-            again
-              ? "A fresh review has been queued using the uploaded answer pages. Your earlier report is available under Previous Versions."
-              : "This paper has been queued for automatic review. The report will appear here when it is complete.",
-          );
-          try {
-            await loadQueue();
-          } catch {
-            notify(
-              "Review queued successfully. Click Refresh to update its status.",
-              "success",
-            );
-          }
+          await chooseModel(r, button.dataset.action === "review-again");
           break;
         }
         case "clearer": {
@@ -798,7 +847,7 @@
             data.versions
               .map(
                 (v, i) =>
-                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>Teacher: ${esc(v.report.teacherTotal ?? v.report.teacherSubtotal)} · AI: ${esc(v.report.aiTotal ?? v.report.aiSubtotal)} / ${esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
+                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>AI: ${esc(v.report.aiTotal ?? v.report.aiSubtotal)} / ${esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
               )
               .join("") || "<p>No previous versions.</p>";
           $("historyContent").onclick = run((event) => {
@@ -834,116 +883,99 @@
       button.disabled = false;
     }
   }
+  function aiNarrative(value) {
+    return String(value ?? "").split(/(?<=[.!?])\s+/u)
+      .filter((sentence) => !/\bteacher(?:['’]s)?\s+(?:marks?|scores?|totals?|subtotals?)\b/iu.test(sentence))
+      .join(" ");
+  }
+  function reportMarkup(submission, r) {
+    const c = submission.context;
+    const list = (items) => {
+      const values = (items || []).map(aiNarrative).filter(Boolean);
+      return values.length
+        ? "<ul>" + values.map((v) => "<li>" + esc(v) + "</li>").join("") + "</ul>"
+        : "<p>No specific observations recorded.</p>";
+    };
+    return [
+      "<h2>St. Patrick’s School</h2>",
+      '<p style="text-align:center">AI Descriptive Paper Review · ' + esc(c.year) + "</p>",
+      "<p><strong>" + esc(c.studentName) + " · Roll " + esc(c.roll || "—") + "</strong><br>" +
+        esc(c.className) + " · " + esc(c.sectionName) + "<br>" + esc(c.examName) + " · " + esc(c.subject) + "</p>",
+      submission.paperOutdated ? '<p class="notice error">This report uses an earlier question paper. A fresh review is required for the latest assessment.</p>' : "",
+      '<div class="totals"><strong>AI ' + (r.provisional ? "provisional subtotal" : "total") + ": " +
+        esc(r.aiTotal ?? r.aiSubtotal) + " / " + esc(r.maxTotal) + "</strong>" +
+        (r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : "") + "</div>",
+      "<p>" + esc(aiNarrative(r.summary)) + "</p><h3>Question-wise assessment</h3>",
+      '<table><colgroup><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:70%"></colgroup>',
+      "<thead><tr><th>Q.</th><th>Max.</th><th>AI</th><th>Explanation and evidence</th></tr></thead><tbody>",
+      r.questions.map((q) => "<tr><td>" + esc(q.number) + (q.counted ? "" : " (not counted)") +
+        "</td><td>" + esc(q.maxMarks) + "</td><td>" + esc(q.aiMarks ?? "Unscored") +
+        "</td><td>" + esc(q.reason) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") +
+        "<br><small>Page(s): " + esc(q.pages.join(", ") || "Not located") + "</small></td></tr>").join(""),
+      "</tbody></table><h3>Student’s strengths</h3>", list(r.strengths),
+      "<h3>Areas for improvement</h3>", list(r.improvements),
+      "<h3>Question-paper review</h3>", list(r.paperReview),
+      "<p><small>" + esc(r.criteriaSource) + "<br>Question-paper version " + esc(submission.paperRevision) +
+        " · Answer-script version " + esc(submission.revision) + "<br>Reviewed " + esc(date(submission.reviewedAt)) +
+        " · " + esc(submission.model || "ChatGPT") + "<br>AI-generated assessment. School marks have not been changed.</small></p>",
+    ].join("");
+  }
   function showReport(submission, r) {
     S.currentReport = submission;
-    const c = submission.context,
-      list = (a) =>
-        a.length
-          ? "<ul>" + a.map((s) => "<li>" + esc(s) + "</li>").join("") + "</ul>"
-          : "<p>No specific observations recorded.</p>";
-    $("reportContent").innerHTML =
-      `<h2>St. Patrick’s School</h2><p style="text-align:center">AI Descriptive Paper Review · ${esc(c.year)}</p><p><strong>${esc(c.studentName)} · Roll ${esc(c.roll || "—")}</strong><br>${esc(c.className)} · ${esc(c.sectionName)}<br>${esc(c.examName)} · ${esc(c.subject)}</p>${submission.paperOutdated ? '<p class="notice error">This report uses an earlier question paper. A fresh review is required for the latest assessment.</p>' : ""}<div class="totals"><strong>Teacher ${r.teacherTotal === null ? "subtotal" : "total"}: ${esc(r.teacherTotal ?? r.teacherSubtotal)} / ${r.maxTotal}<br>AI ${r.provisional ? "provisional subtotal" : "total"}: ${esc(r.aiTotal ?? r.aiSubtotal)} / ${r.maxTotal}</strong>${r.aiTotal !== null && r.teacherTotal !== null ? "<br>AI − teacher: " + esc(Math.round((r.aiTotal - r.teacherTotal) * 100) / 100) : ""}${r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : ""}</div><p>${esc(r.summary)}</p><h3>Question-wise assessment</h3><table><colgroup><col style="width:10%"><col style="width:9%"><col style="width:11%"><col style="width:9%"><col style="width:61%"></colgroup><thead><tr><th>Q.</th><th>Max.</th><th>Teacher</th><th>AI</th><th>Explanation and evidence</th></tr></thead><tbody>${r.questions.map((q) => `<tr><td>${esc(q.number)}${q.counted ? "" : " (not counted)"}</td><td>${q.maxMarks}</td><td>${q.teacherMarks ?? "Unclear"}</td><td>${q.aiMarks ?? "Unscored"}</td><td>${esc(q.reason)}${q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : ""}<br><small>Page(s): ${esc(q.pages.join(", ") || "Not located")}</small></td></tr>`).join("")}</tbody></table><h3>Student’s strengths</h3>${list(r.strengths)}<h3>Areas for improvement</h3>${list(r.improvements)}<h3>Correction review</h3>${list(r.correctionReview)}<h3>Question-paper review</h3>${list(r.paperReview)}<p><small>${esc(r.criteriaSource)}<br>Question-paper version ${submission.paperRevision} · Answer-script version ${submission.revision}<br>Reviewed ${esc(date(submission.reviewedAt))} · ${esc(submission.model || "ChatGPT")}<br>Teacher marks and AI assessments are recorded separately. School marks have not been changed.</small></p>`;
+    $("reportContent").innerHTML = reportMarkup(submission, r);
     $("reportDialog").showModal();
   }
   function combinedReport() {
-    const rows = S.submissions.filter(
-      (r) =>
-        r.status === "completed" &&
-        r.report &&
-        !r.paperOutdated &&
-        (!$("status").value || r.displayStatus === $("status").value),
-    );
+    const rows = S.submissions.filter((r) => r.status === "completed" && r.report && !r.paperOutdated &&
+      (!$("status").value || r.displayStatus === $("status").value));
     if (!rows.length) return;
-    const parts = [];
-    for (const r of rows) {
-      showReport(r, r.report);
-      parts.push(
-        '<section style="page-break-before:always;break-before:page">' +
-          $("reportContent").innerHTML +
-          "</section>",
-      );
-      $("reportDialog").close();
-    }
-    $("reportContent").innerHTML =
-      "<h2>St. Patrick’s School</h2><h3>Combined AI Descriptive Review · " +
-      esc(ctx().year) +
-      "</h3><p>" +
-      rows.length +
-      " completed student review(s). This compilation includes the currently filtered submissions.</p><table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>Teacher</th><th>AI</th></tr></thead><tbody>" +
-      rows
-        .map(
-          (r) =>
-            "<tr><td>" +
-            esc(r.context.studentName) +
-            " · " +
-            esc(r.context.roll) +
-            "</td><td>" +
-            esc(r.context.className) +
-            " / " +
-            esc(r.context.sectionName) +
-            "</td><td>" +
-            esc(r.context.examName) +
-            " / " +
-            esc(r.context.subject) +
-            "</td><td>" +
-            esc(
-              r.report.teacherTotal ?? "Subtotal " + r.report.teacherSubtotal,
-            ) +
-            "</td><td>" +
-            esc(r.report.aiTotal ?? "Provisional " + r.report.aiSubtotal) +
-            " / " +
-            r.report.maxTotal +
-            "</td></tr>",
-        )
-        .join("") +
-      "</tbody></table>" +
-      parts.join("");
-    S.currentReport = {
-      context: {
-        examName: "Combined_Review",
-        className: ctx().year,
-        sectionName: "",
-        subject: "",
-        roll: "",
-      },
-    };
+    const summary = rows.map((r) => "<tr><td>" + esc(r.context.studentName) + " · " + esc(r.context.roll) +
+      "</td><td>" + esc(r.context.className) + " / " + esc(r.context.sectionName) +
+      "</td><td>" + esc(r.context.examName) + " / " + esc(r.context.subject) +
+      "</td><td>" + esc(r.report.aiTotal ?? "Provisional " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) +
+      "</td></tr>").join("");
+    $("reportContent").innerHTML = "<h2>St. Patrick’s School</h2><h3>Combined AI Descriptive Review · " + esc(ctx().year) +
+      "</h3><p>" + rows.length + " completed student review(s). This compilation includes the currently filtered submissions.</p>" +
+      "<table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>AI marks</th></tr></thead><tbody>" + summary +
+      "</tbody></table>" + rows.map((r) => '<section style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report) + "</section>").join("");
+    S.currentReport = { context: { examName: "Combined_Review", className: ctx().year, sectionName: "", subject: "", roll: "" } };
     $("reportDialog").showModal();
   }
   async function downloadPdf() {
     if (!S.currentReport) return;
-    if (!window.html2pdf)
-      throw Error(
-        "The PDF library could not load. Please check your connection and retry.",
-      );
+    if (!window.html2pdf) throw Error("The PDF library could not load. Please check your connection and retry.");
     const b = $("downloadPdfBtn");
     b.disabled = true;
+    const host = document.createElement("div");
+    host.style.cssText = "position:absolute;left:-10000px;top:0;width:190mm;pointer-events:none";
+    const printable = $("reportContent").cloneNode(true);
+    printable.removeAttribute("id");
+    printable.classList.add("pdf-export");
+    host.append(printable);
+    document.body.append(host);
     try {
-      const c = S.currentReport.context,
-        filename =
-          [
-            c.examName,
-            c.className,
-            c.sectionName,
-            c.subject,
-            "Roll-" + c.roll,
-            "AI-Review",
-            S.currentReport.revision ? "v" + S.currentReport.revision : "",
-          ]
-            .filter(Boolean)
-            .join("_")
-            .replace(/[^\p{L}\p{N}._-]+/gu, "_") + ".pdf";
-      await html2pdf()
-        .set({
-          margin: [12, 10, 12, 10],
-          filename,
-          image: { type: "jpeg", quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-          pagebreak: { mode: ["css", "legacy"] },
-        })
-        .from($("reportContent"))
-        .save();
+      await document.fonts?.ready;
+      const c = S.currentReport.context;
+      const filename = [c.examName, c.className, c.sectionName, c.subject, c.roll ? "Roll-" + c.roll : "", "AI-Review",
+        S.currentReport.revision ? "v" + S.currentReport.revision : ""].filter(Boolean).join("_")
+        .replace(/[^\p{L}\p{N}._-]+/gu, "_") + ".pdf";
+      await html2pdf().set({
+        margin: [12, 10, 12, 10], filename,
+        image: { type: "jpeg", quality: 0.98 },
+        html2canvas: {
+          scale: 2, useCORS: true, backgroundColor: "#ffffff",
+          scrollX: 0, scrollY: 0,
+          onclone(doc) {
+            doc.querySelectorAll("dialog[open]").forEach((dialog) => dialog.removeAttribute("open"));
+            doc.documentElement.scrollTop = 0;
+            doc.body.scrollTop = 0;
+          },
+        },
+        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+        pagebreak: { mode: ["css", "legacy"] },
+      }).from(printable).save();
     } finally {
+      host.remove();
       b.disabled = false;
     }
   }
@@ -1068,6 +1100,21 @@
     $("queue").onclick = run(queueAction);
     $("downloadPdfBtn").onclick = run(downloadPdf);
     $("combinedBtn").onclick = run(combinedReport);
+    $("startReviewBtn").onclick = run(startReview);
+    $("refreshModelsBtn").onclick = run(async () => {
+      if (S.reviewStarting) return;
+      const current = $("reviewModel").value;
+      $("refreshModelsBtn").disabled = true;
+      try { await session(); modelChoices(current); }
+      catch (e) { notify(e.message, "error", "modelError"); }
+      finally { $("refreshModelsBtn").disabled = false; }
+    });
+    $("modelDialog").addEventListener("cancel", (event) => {
+      if (S.reviewStarting) event.preventDefault();
+    });
+    $("modelDialog").addEventListener("close", () => {
+      if (!S.reviewStarting) S.pendingReview = null;
+    });
     $("pairBtn").onclick = run(async () => {
       const data = await request("/pair", { method: "POST", body: {} });
       $("pairCode").textContent = data.code;

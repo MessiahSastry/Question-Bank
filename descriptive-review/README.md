@@ -6,6 +6,8 @@ Entry point: **Campus Connect → Class → Section → Section Tools → AI Des
 
 The selected year, class and section are carried forward. Choose an existing school exam, its subject, and a student by name/roll. Add JPEG, PNG or WebP answer-page photos, preview/reorder/rotate them, and choose **Send for Review**. In **My submissions**, the teacher can then tap **Review and Analyse** from a mobile or computer to start their own paper without an Academic In-charge approval step. A matching question-paper PDF and a running paired review computer are required. The page preserves the exam and subject for the next student.
 
+Before each first review, retry or re-review, **Choose review model** lists the models published by the connected review computer. **Refresh Models** reloads the current account-specific list; unavailable models are not replaced silently. The chosen model is recorded on the job, used throughout its stages and verified when the result is accepted. An older worker can continue with its existing default model until the one-time update below; its list is never populated with invented model names.
+
 Teachers see only their own submissions and completed reports. Replacements require explicit confirmation and the current revision; earlier scripts and reports remain available in Previous Versions. A script being reviewed cannot be replaced. Student identity includes year, class, section, exam, subject and student ID, so English 1/2 and Maths 1/2 remain distinct.
 
 After a review is completed, **Review and Analyse Again** lets the submission’s teacher or the Academic In-charge queue a fresh review using the same uploaded pages and the current matching question-paper PDF. The server archives the completed report and starts a new version in one transaction. Repeated taps cannot queue duplicate runs, and an interrupted new review cannot remove the earlier report. **Previous Versions → View / Download Review PDF** opens an archived report with its original model, paper version and review date. Re-review uses the connected ChatGPT allowance again; an existing review worker does not need reinstalling or reconnecting.
@@ -48,13 +50,19 @@ Only jobs explicitly started through **Review and Analyse** by the submission’
 
 ## Marking and PDF reports
 
-The worker reads the question-paper PDF and creates one shared, explicitly AI-generated rubric per PDF version. It then extracts student work and teacher annotations separately, awards AI marks in a stage that excludes teacher-mark fields, and compares the two assessments afterward. No separate teacher approval/import stage is used.
+The worker reads the question-paper PDF and creates one shared, explicitly AI-generated rubric per PDF version. It transcribes student work while ignoring teacher annotations and awarded marks, then awards independent AI marks. Reports show AI marks only: teacher scores, comparisons and correction-review sections are omitted from individual, historical and combined reports. Existing stored teacher fields are retained for backward compatibility but are not displayed. No separate teacher approval/import stage is used.
 
 The server checks coverage of all rubric questions, question maximums, internal choices and supporting page numbers. It recomputes all totals. Unscoreable answers remain null and yield a provisional subtotal. Stored school/OMR/descriptive marks are never overwritten.
 
 Only terminal `response.completed` streams and validated results can create a Completed record. Interrupted, refused, malformed, out-of-range or incomplete results produce no completed report. Retries use leases and version checks so duplicate jobs and replacements cannot overwrite a newer script.
 
 The page generates individual PDFs and a combined compilation of the currently filtered completed reviews using html2pdf.js. Unicode text is rendered by the browser. Combined PDFs contain the individual reviews and a comparison table; they do not invent a class-wide academic conclusion.
+
+PDF export renders an independent A4-width copy outside the report dialog, waits for fonts, and closes dialogs only inside html2canvas’s cloned document. This prevents modal/scroll offsets from creating a blank first page and preserves the on-screen report. The temporary export copy is removed after success or failure.
+
+## Updating an existing Windows review computer
+
+Stop its running review program with **Ctrl+C** after the current review finishes. Save **update-review-worker.cmd** in the existing **Question-Bank-main** folder and run it. It downloads and syntax-checks the two updated worker files before replacing them, then restarts the program. The protected settings file is outside this folder, so the saved ChatGPT sign-in and school pairing remain intact. The updater stops if the old local review program is still running. Model lists refresh while idle and before each job; account credentials are never published with them.
 
 ## Validation
 

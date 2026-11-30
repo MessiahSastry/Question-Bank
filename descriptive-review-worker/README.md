@@ -14,7 +14,13 @@ This companion connects your own ChatGPT plan to the Campus Connect review queue
 
 3. Open **http://127.0.0.1:14551** on that same computer. Choose **Continue with ChatGPT**, sign in on OpenAI’s own page and approve use of your plan. Choose a model offered for that account. No OpenAI API key is needed.
 4. In Campus Connect, sign in as **messiah.sastry@stpatricksschool.com**. Open AI Descriptive Review and choose **Connect Review Computer**. Enter that one-time code in the companion’s School pairing box. It expires after ten minutes and is accepted only once.
-5. Leave the program running. In the website queue, you or the submission’s teacher can choose **Review and Analyse**. Progress updates automatically; the completed report can be downloaded as PDF. Teachers can download the report for their own submissions. This server and website change does not require reinstalling an existing worker.
+5. Leave the program running. In the website queue, you or the submission’s teacher can choose **Review and Analyse**, select an available review model, then choose **Start Review**. Progress updates automatically; the completed AI-only report can be downloaded as PDF. Teachers can download the report for their own submissions.
+
+## One-time update for existing Windows installations
+
+After the current review finishes, stop the running program with **Ctrl+C**. Download **update-review-worker.cmd** from the repository into your existing **Question-Bank-main** folder and run it there. It stages and syntax-checks the updated `worker.mjs` and `review.mjs`, copies them into `descriptive-review-worker`, and starts the same program. It does not modify the protected credential file or require a new school pairing. Older workers still support their default model, but this update is required to publish selectable models to the school page.
+
+The worker publishes only the account’s available model IDs/names and default model. It refreshes the list while idle and before each review, validates the requested model again, and pins that model for every inference call in the job. A retired/unavailable requested model interrupts the review with a clear message instead of substituting another model. Reports contain only AI marks; teacher annotations and marks are ignored by the new review pipeline.
 
 If OpenAI does not authorise this client/account for plan usage, setup stops and displays the error. Uploaded papers remain stored; no paid API route is used. Limits are shared with your existing ChatGPT usage. Manage them at [ChatGPT usage settings](https://chatgpt.com/settings/usage). Do not enable extra paid credits unless you choose to do so separately.
 

@@ -69,6 +69,22 @@ function isInCharge(user) {
 function canRead(user, record) {
   return isInCharge(user) || record.ownerUid === user.uid;
 }
+function validateReviewModels(value) {
+  if (!Array.isArray(value.models) || value.models.length > 100)
+    fail("Invalid review-model list.");
+  const seen = new Set(), models = [];
+  for (const row of value.models) {
+    const modelId = text(row?.id, 120);
+    if (seen.has(modelId)) continue;
+    seen.add(modelId);
+    models.push({ id: modelId, name: text(row.name || modelId, 180) });
+  }
+  const defaultModel = value.defaultModel
+    ? text(value.defaultModel, 120) : models[0]?.id || "";
+  if (defaultModel && !models.some((m) => m.id === defaultModel))
+    fail("The default review model is not in the available model list.");
+  return { models, defaultModel, ready: value.ready === true && models.length > 0 };
+}
 function mergeExams(base, classOverrides, sectionOverrides) {
   const map = new Map(base.map((x) => [x.id, { ...x }]));
   for (const rows of [classOverrides, sectionOverrides])
@@ -343,6 +359,7 @@ module.exports = {
   key,
   isInCharge,
   canRead,
+  validateReviewModels,
   mergeExams,
   subjects,
   sealBox,

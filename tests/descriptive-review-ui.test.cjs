@@ -34,7 +34,7 @@ const report = {
   teacherSubtotal: 2,
   teacherTotal: 2,
   provisional: false,
-  summary: "Student review. తెలుగు వ్యాఖ్య: ముఖ్యమైన అంశాలు ఉన్నాయి.",
+  summary: "Student review. తెలుగు వ్యాఖ్య: ముఖ్యమైన అంశాలు ఉన్నాయి. Teacher marks were not used.",
   strengths: ["Correct concept"],
   improvements: ["Explain details"],
   correctionReview: ["Check partial credit"],
@@ -89,7 +89,8 @@ require("node:test")(
         pdfFilename = "",
         objectId = 0,
         confirm = true,
-        reviewOnline = false;
+        reviewOnline = false,
+        modelCatalog = [{ id: "model-one", name: "Model One" }, { id: "model-two", name: "Model Two" }];
       w.URL.createObjectURL = () => "blob:test-" + ++objectId;
       w.URL.revokeObjectURL = () => {};
       w.FormData = FormData;
@@ -152,6 +153,9 @@ require("node:test")(
         from(el) {
           assert(el.textContent.includes("AI total: 3 / 4"));
           assert(el.textContent.includes("తెలుగు"));
+          assert(!el.textContent.includes("Teacher"));
+          assert(el.classList.contains("pdf-export"));
+          assert(!el.closest("dialog"));
           return this;
         },
         async save() {
@@ -168,7 +172,10 @@ require("node:test")(
             email: owner
               ? "messiah.sastry@stpatricksschool.com"
               : "teacher@stpatricksschool.com",
-            workerOnline: false,
+            workerOnline: true,
+            models: modelCatalog,
+            defaultModel: modelCatalog[0]?.id || "",
+            modelSelectionSupported: modelCatalog.length > 0,
           };
         else if (p === "/catalog")
           value = {
@@ -227,6 +234,8 @@ require("node:test")(
               { status: 503 },
             );
           const row = rows.find((r) => r.id === p.split("/")[2]);
+          assert(modelCatalog.some((m) => m.id === JSON.parse(options.body).model));
+          row.requestedModel = JSON.parse(options.body).model;
           if (JSON.parse(options.body).again) {
             assert.equal(row.status, "completed");
             history.push(structuredClone(row));
@@ -306,7 +315,9 @@ require("node:test")(
       assert(w.document.querySelector('[data-action="report"]').textContent.includes("Earlier"));
       w.document.querySelector("[data-action=report]").click();
       assert($("reportDialog").open);
-      assert($("reportContent").textContent.includes("Teacher total: 2 / 4"));
+      assert($("reportContent").textContent.includes("AI total: 3 / 4"));
+      assert(!$("reportContent").textContent.includes("Teacher"));
+      assert(!$("reportContent").textContent.includes("Correction review"));
       assert($("reportContent").textContent.includes("earlier question paper"));
       $("downloadPdfBtn").click();
       await wait(() => pdfSaved);
@@ -335,19 +346,35 @@ require("node:test")(
       $("refreshBtn").click();
       await wait(() => reviewButton() && !reviewButton().disabled);
       reviewButton().click();
+      await wait(() => $("modelDialog").open);
+      assert.equal(pending.status, "pending", "Opening model choices must not start a review");
+      $("cancelModelBtn").click();
+      assert.equal(pending.status, "pending");
+      reviewButton().click();
+      await wait(() => $("modelDialog").open);
+      modelCatalog = [{ id: "model-two", name: "Model Two" }, { id: "model-three", name: "New Model Three" }];
+      $("refreshModelsBtn").click();
+      await wait(() => [...$("reviewModel").options].some((o) => o.value === "model-three"));
+      assert(![...$("reviewModel").options].some((o) => o.value === "model-one"));
+      select("reviewModel", "model-three");
+      $("startReviewBtn").click();
       await wait(() =>
-        $("message").textContent.includes("Connect the review computer"),
+        $("modelError").textContent.includes("Connect the review computer"),
       );
       assert(!pending.report);
-      assert(w.document.querySelector("[data-action-message]").textContent.includes("Connect the review computer"));
       reviewOnline = true;
-      reviewButton().click();
+      $("startReviewBtn").click();
       await wait(() => $("confirmationDialog").open && !reviewButton());
+      assert.equal(pending.requestedModel, "model-three");
+      assert(!$("modelDialog").open);
       assert.equal($("confirmationTitle").textContent, "Sent for AI review");
       assert.equal(pending.status, "queued");
       assert($("stats").textContent.includes("In progress: 1"));
       w.document.querySelector('[data-close="confirmationDialog"]').click();
       w.document.querySelector('[data-action="review-again"][data-id="script_1"]').click();
+      await wait(() => $("modelDialog").open);
+      select("reviewModel", "model-two");
+      $("startReviewBtn").click();
       await wait(() => $("confirmationDialog").open && rows[0].revision === 2 &&
         !w.document.querySelector('[data-action="review-again"]'));
       assert.equal($("confirmationTitle").textContent, "Sent for AI review again");

@@ -158,7 +158,7 @@ test("ChatGPT callback verifies signature, audience, nonce, identity and granted
     global.fetch = oldFetch;
   }
 });
-test("review pipeline uses shared criteria and withholds teacher marks from independent grading", async () => {
+test("review pipeline uses shared criteria and produces AI-only marking with one selected model", async () => {
   const { reviewJob } = await import("../descriptive-review-worker/review.mjs"),
     oldFetch = global.fetch,
     requests = [];
@@ -245,10 +245,19 @@ test("review pipeline uses shared criteria and withholds teacher marks from inde
       model: "test-model",
     });
     assert.equal(result.questions[0].aiMarks, 3);
-    assert.equal(result.questions[0].teacherMarks, 2);
+    assert.equal(result.questions[0].teacherMarks, null);
+    assert.deepEqual(result.correctionReview, []);
+    assert(requests.every((r) => r.model === "test-model"));
     assert(!JSON.stringify(requests[2].input).includes('"teacherMarks"'));
     assert.equal(outputs.length, 0);
   } finally {
     global.fetch = oldFetch;
   }
+});
+test("review-model selection never silently substitutes an unavailable model", async () => {
+  const { chooseReviewModel } = await import("../descriptive-review-worker/review.mjs");
+  const models = [{ id: "new-model" }, { id: "default-model" }];
+  assert.equal(chooseReviewModel("new-model", models, "default-model"), "new-model");
+  assert.equal(chooseReviewModel("", models, "default-model"), "default-model");
+  assert.throws(() => chooseReviewModel("removed-model", models, "default-model"), /no longer available/);
 });
