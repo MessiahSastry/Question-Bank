@@ -448,6 +448,7 @@ module.exports = function createReviewRouter({
               revision: paper.revision,
               file: paper.file,
               rubric: paper.rubric || null,
+              visualRubric: paper.visualRubric || null,
             },
           };
           break;
@@ -498,16 +499,24 @@ module.exports = function createReviewRouter({
       const worker = await workerAuth(req),
         r = await claimed(req, worker),
         rubric = C.validateRubric(req.body.rubric);
+      const version = req.body.rubricVersion;
+      if (version !== undefined && version !== "visual-teacher-v2") C.fail("Unsupported marking methodology.", 409);
+      if (version) rubric.paperReview = Array.isArray(req.body.rubric.paperReview) ? req.body.rubric.paperReview.filter(x=>typeof x==="string").slice(0,30).map(x=>x.slice(0,3000)) : [];
       let actual;
       await transaction(r.paperId, async (old, tx) => {
         const latest = await paperFor(r.context, tx);
         if (!old || old.revision !== r.paperRevision || !matchesPaper(r, latest))
           C.fail("Question paper changed.", 409);
-        actual = old.rubric || rubric;
-        old.rubric = actual;
+        if (version) {
+          actual = old.visualRubric?.version === version ? old.visualRubric.rubric : rubric;
+          old.visualRubric = {version,rubric:actual};
+        } else {
+          actual = old.rubric || rubric;
+          old.rubric = actual;
+        }
         return old;
       });
-      res.json({ rubric: actual });
+      res.json({ rubric: actual, ...(version ? {rubricVersion:version} : {}) });
     }),
   );
   router.post(
@@ -530,11 +539,15 @@ module.exports = function createReviewRouter({
           paperChanged = true;
           return resetForPaper(old, latest);
         }
-        if (!latest.rubric) C.fail("Marking criteria are missing.", 409);
+        const version = req.body.report?.rubricVersion;
+        if (version !== undefined && version !== "visual-teacher-v2") C.fail("Unsupported marking methodology.", 409);
+        const criteria = version ? (latest.visualRubric?.version === version ? latest.visualRubric.rubric : null) : latest.rubric;
+        if (!criteria) C.fail("Marking criteria are missing.", 409);
         const model = C.text(req.body.model, 120);
         if (old.requestedModel && old.requestedModel !== model)
           C.fail("The selected review model was not used. Update the review computer and try again.", 409);
-        old.report = C.validateReport(req.body.report, latest.rubric, old.pages.length);
+        old.report = C.validateReport(req.body.report, criteria, old.pages.length);
+        if (version) old.report.rubricVersion = version;
         old.model = model;
         old.reviewedAt = Date.now();
         old.updatedAt = Date.now();

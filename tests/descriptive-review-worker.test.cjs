@@ -158,109 +158,48 @@ test("ChatGPT callback verifies signature, audience, nonce, identity and granted
     global.fetch = oldFetch;
   }
 });
-test("review pipeline uses shared criteria and produces AI-only marking with one selected model", async () => {
-  const { reviewJob } = await import("../descriptive-review-worker/review.mjs"),
-    oldFetch = global.fetch,
-    requests = [];
-  const rubric = {
-    maxTotal: 4,
-    choiceGroups: [],
-    questions: [
-      {
-        number: "1",
-        question: "Explain A",
-        maxMarks: 4,
-        choiceGroup: null,
-        criteria: "Four points",
-      },
-    ],
+test("direct visual teacher marking uses original images for grading and moderation; old cache is regenerated", async () => {
+  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+  const rubric={maxTotal:4,choiceGroups:[],questions:[{number:"1",question:"Explain A",maxMarks:4,choiceGroup:null,criteria:"Four points"}],paperReview:["Clear question"]};
+  const initial={questions:[{number:"1",counted:true,aiMarks:2,pages:[1],reason:"Two points",evidence:"Visible work",needsVerification:true}]};
+  const moderated={questions:[{number:"1",counted:true,aiMarks:3,pages:[1],reason:"Three valid points",evidence:"Visible work"}]};
+  const outputs=[rubric,initial,moderated], requests=[];
+  const inference=async (token,model,instructions,content)=>{
+    requests.push({model,instructions,content}); return {value:outputs.shift()};
   };
-  const outputs = [
-    rubric,
-    {
-      answers: [
-        {
-          number: "1",
-          studentWork: "A correct answer",
-          pages: [1],
-          unclear: false,
-        },
-      ],
-      teacherMarks: [{ number: "1", marks: 2 }],
-      missingOrUnreadablePages: [],
-    },
-    {
-      questions: [
-        {
-          number: "1",
-          counted: true,
-          aiMarks: 3,
-          pages: [1],
-          reason: "Three points",
-          evidence: "Correct answer",
-        },
-      ],
-      summary: "Summary",
-      strengths: ["Strength"],
-      improvements: ["Improve"],
-    },
-    { correctionReview: ["Partial credit"], paperReview: ["Clear question"] },
-  ];
-  global.fetch = async (url, options) => {
-    assert.equal(String(url), "https://api.openai.com/v1/responses");
-    const body = JSON.parse(options.body);
-    assert.equal(body.store, false);
-    assert.equal(body.stream, true);
-    assert(!("max_output_tokens" in body));
-    requests.push(body);
-    const value = outputs.shift();
-    return new Response(
-      "data: " +
-        JSON.stringify({
-          type: "response.output_text.delta",
-          delta: JSON.stringify(value),
-        }) +
-        '\n\ndata: {"type":"response.completed","response":{}}\n\n',
-      { headers: { "Content-Type": "text/event-stream" } },
-    );
+  const call=async (route,body,binary)=>{
+    if(route.endsWith("/file")){assert(binary);return Buffer.from(body.paper?"%PDF-test":"original-image");}
+    if(route.endsWith("/rubric")){assert.equal(body.rubricVersion,REVIEW_METHODOLOGY);return {rubric:body.rubric,rubricVersion:REVIEW_METHODOLOGY};}
+    throw Error("Unexpected school request");
   };
-  const call = async (route, body, binary) => {
-    if (route.endsWith("/file")) {
-      assert(binary);
-      return Buffer.from("%PDF-test");
-    }
-    if (route.endsWith("/rubric")) return { rubric: body.rubric };
-    throw Error("Unexpected school request.");
-  };
-  try {
-    const result = await reviewJob({
-      job: {
-        id: "test-job",
-        claim: "test-claim",
-        paper: { rubric: null },
-        pages: [{ type: "image/jpeg" }],
-      },
-      call,
-      accessToken: async () => "test-only-oauth-token",
-      model: "test-model",
-    });
-    assert.equal(result.questions[0].aiMarks, 3);
-    assert.equal(result.questions[0].teacherMarks, null);
-    assert.deepEqual(result.correctionReview, []);
-    assert(requests.every((r) => r.model === "test-model"));
-    assert.equal(requests.length, 4, "Teacher-like marking uses the existing request count");
-    assert(requests.every((r) => r.instructions.includes("Avoid penalising the same underlying mistake repeatedly")));
-    assert(requests.every((r) => r.instructions.includes("including answers not anticipated in the shared criteria")));
-    assert.match(JSON.stringify(requests[0].input), /acceptable alternative methods/);
-    assert.match(JSON.stringify(requests[1].input), /without silently correcting/);
-    const gradingPrompt = JSON.stringify(requests[2].input);
-    for (const phrase of ["MATHEMATICS", "SCIENCE", "LANGUAGES", "SOCIAL STUDIES", "previously saved rubric is indicative", "prevents a fair score", "no single error is penalised twice"])
-      assert(gradingPrompt.includes(phrase), "Missing grading principle: " + phrase);
-    assert(!JSON.stringify(requests[2].input).includes('"teacherMarks"'));
-    assert.equal(outputs.length, 0);
-  } finally {
-    global.fetch = oldFetch;
+  const job={id:"test",claim:"claim",context:{className:"7th Class",subject:"Mathematics",examName:"SA1"},paper:{rubric:{...rubric,maxTotal:99}},pages:[{type:"image/jpeg"}]};
+  const args={job,call,accessToken:async()=>"token",model:"test-model",inference};
+  const result=await reviewJob(args);
+  assert.equal(result.questions[0].aiMarks,3);
+  assert.equal(result.questions[0].teacherMarks,null);
+  assert.equal(result.rubricVersion,REVIEW_METHODOLOGY);
+  assert.match(result.summary,/3 \/ 4/);
+  assert.deepEqual(result.paperReview,["Clear question"]);
+  assert.equal(requests.length,3);
+  assert(requests.every(r=>r.model==="test-model"));
+  assert.equal(requests[0].content[1].type,"input_file");
+  for(const request of requests.slice(1)){
+    assert(request.content.some(x=>x.type==="input_image"));
+    assert(request.content.some(x=>x.type==="input_text"&&x.text.includes("Original answer-script page 1")));
   }
+  assert.match(requests[1].content[0].text,/DIRECTLY FROM THE ORIGINAL ANSWER IMAGES/);
+  for(const subject of ["MATHEMATICS","PHYSICS","CHEMISTRY","BIOLOGY","ENGLISH","TELUGU","HINDI","SOCIAL STUDIES"])assert(requests[1].content[0].text.includes(subject));
+  assert.equal(outputs.length,0);
+  requests.length=0; outputs.push({questions:[{...initial.questions[0],aiMarks:4,needsVerification:false}]});
+  job.paper.visualRubric={version:REVIEW_METHODOLOGY,rubric};
+  const full=await reviewJob(args);
+  assert.equal(full.questions[0].aiMarks,4);
+  assert.equal(requests.length,1,"Confident full-credit paper uses cached rubric and one visual grading call");
+  assert(requests[0].content.some(x=>x.type==="input_image"));
+  outputs.push({questions:[{...initial.questions[0],aiMarks:null}]},{questions:[{...moderated.questions[0],aiMarks:null,reason:"Image unreadable"}]});
+  const provisional=await reviewJob(args);
+  assert.equal(provisional.questions[0].aiMarks,null);
+  assert.match(provisional.summary,/Manual verification required/);
 });
 test("review-model selection never silently substitutes an unavailable model", async () => {
   const { chooseReviewModel } = await import("../descriptive-review-worker/review.mjs");

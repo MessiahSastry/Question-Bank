@@ -657,6 +657,10 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(againJob.paper.revision, 2, "Re-review uses only the final corrected question paper");
   assert.equal(againJob.paper.rubric, null);
   assert.equal((await call("/worker/jobs/" + sid + "/rubric", credential, { claim: againJob.claim, rubric })).status, 200);
+  const upgradedRubric = await call("/worker/jobs/" + sid + "/rubric", credential, { claim: againJob.claim, rubricVersion:"visual-teacher-v2", rubric:{...rubric,paperReview:["Clear paper"]} });
+  assert.equal(upgradedRubric.status,200);
+  assert.equal(upgradedRubric.value.rubricVersion,"visual-teacher-v2");
+  assert.deepEqual(upgradedRubric.value.rubric.paperReview,["Clear paper"]);
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
       claim: job.claim, model: "stale-model", report,
@@ -679,11 +683,12 @@ test("authenticated submission, owner controls, replacement history and complete
   freshReport.summary = "Second independent review.";
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
-      claim: retryJob.claim, model: "test-model-2", report: freshReport,
+      claim: retryJob.claim, model: "test-model-2", report: {...freshReport,rubricVersion:"visual-teacher-v2"},
     })).status,
     200,
   );
   assert.equal((await call("/submissions/" + sid)).value.submission.report.aiTotal, 7);
+  assert.equal((await call("/submissions/" + sid)).value.submission.report.rubricVersion,"visual-teacher-v2");
   assert.equal((await call("/submissions/" + sid)).value.submission.paperOutdated, false);
   const replacements = await Promise.all([
     call("/submissions", "teacher", script(context, 2)),
