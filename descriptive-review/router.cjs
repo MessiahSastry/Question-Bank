@@ -160,6 +160,27 @@ module.exports = function createReviewRouter({
       (await get(C.key("paper", { ...c, sectionId: "*" })))
     );
   }
+  function paperMetadata(paper, user) {
+    return paper ? {
+      id: paper.id, revision: paper.revision, name: paper.file.name,
+      paperSet: C.paperSet(paper.context.paperSet),
+      shared: paper.context.sectionId === "*",
+      canReplace: C.isInCharge(user) || (paper.context.sectionId !== "*" && paper.ownerUid === user.uid),
+      updatedAt: paper.updatedAt,
+    } : null;
+  }
+  async function paperSetsFor(c, user) {
+    const snap = await records.where("kind", "==", "paper").get(), bySet = new Map();
+    for (const doc of snap.docs) {
+      const paper = decode(doc);
+      if (!paper || paper.kind !== "paper" ||
+          !["year", "classId", "examId", "subject"].every(k => paper.context[k] === c[k]) ||
+          ![c.sectionId, "*"].includes(paper.context.sectionId)) continue;
+      const set = C.paperSet(paper.context.paperSet);
+      if (!bySet.has(set) || paper.context.sectionId === c.sectionId) bySet.set(set, paper);
+    }
+    return [...bySet.values()].sort((a,b) => Number(C.paperSet(a.context.paperSet)) - Number(C.paperSet(b.context.paperSet))).map(p => paperMetadata(p,user));
+  }
   function matchesPaper(script, paper) {
     return !!paper && script.paperId === paper.id && script.paperRevision === paper.revision;
   }
@@ -693,16 +714,8 @@ module.exports = function createReviewRouter({
           ? await read(C.key("paper", { ...c, sectionId: "*" }))
           : await paperFor(c);
       res.json({
-        paper: paper
-          ? {
-              id: paper.id,
-              revision: paper.revision,
-              name: paper.file.name,
-              shared: paper.context.sectionId === "*",
-              canReplace: C.isInCharge(req.user) || (paper.context.sectionId !== "*" && paper.ownerUid === req.user.uid),
-              updatedAt: paper.updatedAt,
-            }
-          : null,
+        paper: paperMetadata(paper, req.user),
+        papers: req.query.shared === "true" ? [] : await paperSetsFor(c, req.user),
       });
     }),
   );
@@ -764,10 +777,8 @@ module.exports = function createReviewRouter({
     "/submissions",
     C.withRawBodyUpload(pageUpload.array("pages", 30)),
     asyncRoute(async (req, res) => {
-      const c = await validatedContext(
-          JSON.parse(req.body.context || "{}"),
-          true,
-        ),
+      const raw = JSON.parse(req.body.context || "{}");
+      const c = await validatedContext(raw, true),
         scriptId = C.key("script", c),
         old = await read(scriptId);
       if (old && !C.canRead(req.user, old))
@@ -775,6 +786,16 @@ module.exports = function createReviewRouter({
           "This student’s script was submitted by another teacher. Contact the Academic In-charge.",
           403,
         );
+      const availableSets = await paperSetsFor(c, req.user);
+      if (!raw.paperSet) {
+        if (old) c.paperSet = C.paperSet(old.context.paperSet);
+        else if (availableSets.length === 1) c.paperSet = availableSets[0].paperSet;
+        else if (availableSets.length > 1) C.fail("Select the question paper set used by this student.", 409);
+      }
+      if (availableSets.length && !availableSets.some(p => p.paperSet === c.paperSet))
+        C.fail("The selected question paper set is not available.", 409);
+      if (!availableSets.length && c.paperSet !== "1")
+        C.fail("Upload the selected question paper set first.", 409);
       expectedRevision(req.body.replaceRevision, old);
       if (old && ["queued", "reviewing"].includes(old.status))
         C.fail("This script is being reviewed. Please wait.", 409);
@@ -846,9 +867,14 @@ module.exports = function createReviewRouter({
     asyncRoute(async (req, res) => {
       const current = await getScript(req),
         s = await records.where("kind", "==", "script_history").get(),
-        latest = await paperFor(current.context);
+        latest = new Map();
+      async function historicalPaper(r) {
+        const key = C.key("paper", r.context);
+        if (!latest.has(key)) latest.set(key, paperFor(r.context));
+        return latest.get(key);
+      }
       res.json({
-        versions: s.docs
+        versions: (await Promise.all(s.docs
           .map(decode)
           .filter(
             (r) =>
@@ -856,7 +882,7 @@ module.exports = function createReviewRouter({
               r.id.startsWith(current.id + "_v") &&
               C.canRead(req.user, r),
           )
-          .map((r) => ({
+          .map(async (r) => ({
             revision: r.revision,
             context: r.context,
             submittedAt: r.submittedAt,
@@ -864,10 +890,10 @@ module.exports = function createReviewRouter({
             paperRevision: r.paperRevision,
             model: r.model,
             archivedReason: r.archivedReason,
-            paperOutdated: paperState(r, latest).paperOutdated,
+            paperOutdated: paperState(r, await historicalPaper(r)).paperOutdated,
             status: r.status,
             report: r.report || null,
-          }))
+          }))))
           .sort((a, b) => b.revision - a.revision),
       });
     }),

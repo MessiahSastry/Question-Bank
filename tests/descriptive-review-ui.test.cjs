@@ -220,11 +220,13 @@ require("node:test")(
               name: "question-paper.pdf",
               shared: false,
               canReplace: true,
+              paperSet: "1",
             },
           };
         else if (p === "/submissions" && options.method === "POST") {
           const c = JSON.parse(options.body.get("context"));
           assert.equal(c.studentId, "s2");
+          assert.equal(c.paperSet, "1");
           assert.equal(options.body.getAll("pages").length, 2);
           sent = true;
           rows.push({
@@ -295,6 +297,9 @@ require("node:test")(
       await wait(() => $("subject").options.length === 3);
       select("subject", "English 1");
       await wait(() => !$("viewPaperBtn").hidden);
+      assert.equal($("studentPaperSet").value, "1");
+      assert($("studentPaperSetField").hidden);
+      assert([...$("managePaperSet").options].some(o => o.value === "2"));
       const pdf = new Blob(["%PDF-test"], { type: "application/pdf" });
       pdf.name = "question-paper.pdf";
       Object.defineProperty($("questionPaper"), "files", { configurable: true, value: [pdf] });

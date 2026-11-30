@@ -365,6 +365,9 @@ test("authenticated submission, owner controls, replacement history and complete
     );
     return f;
   }
+  assert.equal(C.key("paper", context), C.key("paper", { ...context, paperSet: "1" }), "Legacy papers are Set 1");
+  assert.notEqual(C.key("paper", context), C.key("paper", { ...context, paperSet: "2" }));
+  assert.equal(C.key("script", context), C.key("script", { ...context, paperSet: "2" }), "One current script per student and exam");
   assert.equal((await call("/session", null)).status, 401);
   assert.equal(
     (await call("/catalog?" + new URLSearchParams(context))).value.students
@@ -377,6 +380,13 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/paper", "fouziya", paper(teacherPaperContext, false, 2))).status, 403);
   assert.equal((await call("/paper", "teacher", paper(teacherPaperContext, true))).status, 403);
   assert.equal((await call("/paper", "owner", paper(teacherPaperContext, false, 2))).status, 200);
+  const secondSet = { ...teacherPaperContext, paperSet: "2" };
+  assert.equal((await call("/paper", "teacher", paper(secondSet))).status, 200);
+  const setList = (await call("/paper?" + new URLSearchParams(teacherPaperContext))).value.papers;
+  assert.deepEqual(setList.map(p => p.paperSet), ["1", "2"]);
+  assert.notEqual(setList[0].id, setList[1].id);
+  assert.equal((await call("/submissions", "teacher", script(teacherPaperContext))).status, 409);
+  assert.equal((await call("/submissions", "teacher", script({ ...secondSet, paperSet: "3" }))).status, 409);
   assert.equal(
     (
       await call(

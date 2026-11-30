@@ -32,11 +32,18 @@ function id(value) {
   if (v.includes("/") || v === "." || v === "..") fail("Invalid identifier.");
   return v;
 }
+function paperSet(value) {
+  if (value === undefined || value === null || value === "") return "1";
+  const v = String(value);
+  if (!/^[1-9][0-9]{0,5}$/.test(v)) fail("Invalid question paper set.");
+  return v;
+}
 function context(value, student = false) {
   const v = {};
   for (const k of ["year", "classId", "sectionId", "examId"])
     v[k] = id(value[k]);
   v.subject = text(value.subject, 120);
+  v.paperSet = paperSet(value.paperSet);
   if (student) v.studentId = id(value.studentId);
   return v;
 }
@@ -53,7 +60,7 @@ function key(kind, c) {
           c.sectionId,
           c.examId,
           c.subject,
-          ...(kind === "script" ? [c.studentId] : []),
+          ...(kind === "script" ? [c.studentId] : paperSet(c.paperSet) === "1" ? [] : ["set", paperSet(c.paperSet)]),
         ]),
       )
       .digest("hex")
@@ -356,6 +363,7 @@ module.exports = {
   text,
   id,
   context,
+  paperSet,
   key,
   isInCharge,
   canRead,

@@ -13,6 +13,10 @@
     pages: [],
     submissions: [],
     paper: null,
+    papers: [],
+    paperScope: "",
+    paperLoading: false,
+    paperRequest: 0,
     busy: false,
     request: 0,
     queueRequest: 0,
@@ -53,6 +57,7 @@
     examId: $("examId").value,
     subject: $("subject").value,
     studentId: $("studentId").value,
+    paperSet: $("studentPaperSet").value,
   });
   const identity = (c) =>
     JSON.stringify([
@@ -63,6 +68,11 @@
       c.subject,
       c.studentId,
     ]);
+  const scope = c => JSON.stringify([c.year, c.classId, c.sectionId, c.examId, c.subject]);
+  const setOf = p => String(p?.paperSet || "1");
+  const setLabel = p => "Set " + setOf(p);
+  const selectedSetReady = () => !S.paperLoading && S.paperScope === scope(ctx()) && !!ctx().paperSet;
+  const managedPaper = () => S.papers.find(p => setOf(p) === $("managePaperSet").value);
   const ready = () =>
     ["year", "classId", "sectionId", "examId", "subject"].every(
       (k) => ctx()[k],
@@ -258,12 +268,14 @@
   }
   function controls() {
     $("submitBtn").disabled =
-      S.busy || !ready() || !ctx().studentId || !S.pages.length;
+      S.busy || !ready() || !selectedSetReady() || !ctx().studentId || !S.pages.length;
     $("clearBtn").disabled = S.busy || !S.pages.length;
-    $("galleryBtn").disabled = S.busy || !ready() || !ctx().studentId;
+    $("galleryBtn").disabled = S.busy || !ready() || !selectedSetReady() || !ctx().studentId;
     $("cameraBtn").disabled = $("galleryBtn").disabled;
     $("uploadPaperBtn").disabled =
-      S.busy || !S.user || !ready() || !$("questionPaper").files.length || (!S.inCharge && S.paper && !S.paper.shared && S.paper.canReplace === false);
+      S.busy || !S.user || !ready() || S.paperLoading || S.paperScope !== scope(ctx()) || !$("managePaperSet").value || !$("questionPaper").files.length || (!S.inCharge && managedPaper() && !managedPaper().shared && managedPaper().canReplace === false);
+    $("studentPaperSet").disabled = S.busy || S.paperLoading || S.papers.length < 2;
+    $("managePaperSet").disabled = S.busy || S.paperLoading || !ready() || S.paperScope !== scope(ctx());
     const paperStatus = $("paperUploadStatus");
     if (!S.busy && S.user && $("questionPaper").files.length) {
       const missing = [
@@ -396,28 +408,66 @@
     );
     controls();
   }
+  function showManagedPaper() {
+    const p = managedPaper();
+    $("viewPaperBtn").hidden = !p;
+    $("uploadPaperBtn").textContent = p && !p.shared ? "Replace Question Paper" : "Upload Question Paper";
+    $("paperSetList").textContent = S.papers.length
+      ? S.papers.map(x => setLabel(x) + " · " + x.name + " (v" + x.revision + (x.shared ? ", shared" : "") + ")").join(" | ")
+      : "No question papers uploaded yet.";
+    controls();
+  }
+  function showStudentPaper() {
+    S.paper = S.papers.find(p => setOf(p) === ctx().paperSet) || null;
+    $("paperInfo").textContent = S.paper
+      ? setLabel(S.paper) + " · " + S.paper.name + " · Version " + S.paper.revision + (S.paper.shared ? " · Shared across this class" : " · This section")
+      : S.papers.length ? "Select the question paper set used by this student." : "Awaiting question paper";
+    $("paperInfo").hidden = !ready();
+    controls();
+  }
+  function selectStudentSet(preserve = false) {
+    const existing = S.submissions.find(r => identity(r.context) === identity(ctx()));
+    const previous = preserve ? ctx().paperSet : "";
+    const rows = S.papers.map(p => ({ id: setOf(p), name: setLabel(p) + " · " + p.name }));
+    const chosen = rows.length < 2 ? (rows[0]?.id || "1")
+      : rows.some(p => p.id === previous) ? previous
+      : existing && rows.some(p => p.id === setOf(existing.context)) ? setOf(existing.context) : "";
+    options("studentPaperSet", rows.length ? rows : [{ id: "1", name: "Set 1" }], "Select question paper set", chosen);
+    $("studentPaperSetField").hidden = rows.length < 2;
+    showStudentPaper();
+  }
   async function loadPaper() {
-    S.paper = null;
+    const generation = ++S.paperRequest, c = ctx(), key = scope(c), same = key === S.paperScope;
+    const previousManage = same ? $("managePaperSet").value : "";
+    S.paperLoading = true;
+    if (!same) {
+      S.papers = []; S.paper = null;
+      options("studentPaperSet", [], "Select question paper set");
+      options("managePaperSet", [], "Select paper details above");
+    }
     $("viewPaperBtn").hidden = true;
     $("paperInfo").hidden = true;
-    $("paperInfo").textContent = "";
-    if (!ready()) return;
-    const c = ctx(),
-      result = await request("/paper?" + new URLSearchParams(c));
-    if (identity(c) !== identity(ctx())) return;
-    S.paper = result.paper;
-    $("paperInfo").textContent = result.paper
-      ? "Question paper ready · " +
-        result.paper.name +
-        " · Version " +
-        result.paper.revision +
-        (result.paper.shared
-          ? " · Shared across this class"
-          : " · This section")
-      : "Awaiting question paper";
-    $("paperInfo").hidden = false;
-    $("viewPaperBtn").hidden = !result.paper;
+    $("studentPaperSetField").hidden = true;
     controls();
+    if (!ready()) {
+      S.paperLoading = false; S.paperScope = "";
+      showManagedPaper(); return;
+    }
+    try {
+      const result = await request("/paper?" + new URLSearchParams(c));
+      if (generation !== S.paperRequest || key !== scope(ctx())) return;
+      S.papers = result.papers || (result.paper ? [result.paper] : []);
+      S.paperScope = key;
+      const rows = S.papers.map(p => ({ id: setOf(p), name: setLabel(p) + " · " + p.name }));
+      const next = String(Math.max(0, ...rows.map(p => Number(p.id))) + 1);
+      if (Number(next) <= 999999) rows.push({ id: next, name: "Add new paper · Set " + next });
+      const choice = rows.some(p => p.id === previousManage) ? previousManage : rows[0]?.id || "";
+      options("managePaperSet", rows, "Select set", choice);
+      selectStudentSet(same && (S.papers.length < 2 || !!ctx().studentId));
+      showManagedPaper();
+    } finally {
+      if (generation === S.paperRequest) { S.paperLoading = false; controls(); }
+    }
   }
   async function imagePage(file) {
     if (!file.type.startsWith("image/") || file.size > 25 * 1024 * 1024)
@@ -532,7 +582,7 @@
     renderPages();
   }
   async function submit() {
-    if (S.busy || !ready() || !ctx().studentId || !S.pages.length) return;
+    if (S.busy || !ready() || !selectedSetReady() || !ctx().studentId || !S.pages.length) return;
     S.busy = true;
     controls();
     $("submitBtn").textContent = "Sending…";
@@ -586,6 +636,7 @@
       await request("/submissions", { method: "POST", body: form });
       clearPages();
       $("studentId").value = "";
+      selectStudentSet();
       notify(
         "Answer script sent for review successfully. You can select the next student.",
         "success",
@@ -610,7 +661,7 @@
   }
   async function uploadPaper() {
     if (!S.user || !ready()) return;
-    const c = ctx(),
+    const c = { ...ctx(), paperSet: $("managePaperSet").value },
       file = $("questionPaper").files[0];
     S.busy = true;
     controls();
@@ -625,8 +676,8 @@
               "/paper?" + new URLSearchParams({ ...c, shared: "true" }),
             )
           ).paper
-        : S.paper && !S.paper.shared
-          ? S.paper
+        : managedPaper() && !managedPaper().shared
+          ? managedPaper()
           : null;
       if (target && !S.inCharge && target.canReplace === false)
         throw Error("Only the uploader or Academic In-charge can replace this question paper.");
@@ -729,6 +780,7 @@
     const data = await request("/submissions?" + new URLSearchParams(q));
     if (generation !== S.queueRequest) return;
     S.submissions = data.submissions;
+    if (!S.pages.length && S.paperScope === scope(ctx()) && !S.paperLoading && ctx().studentId && !ctx().paperSet) selectStudentSet(true);
     renderQueue();
   }
   function renderQueue() {
@@ -746,7 +798,7 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Review marks: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperOutdated ? '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>' : ""}${r.report ? "<p><strong>Review marks: " + esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button><button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
@@ -903,7 +955,7 @@
       "<h2>St. Patrick’s School</h2>",
       '<p style="text-align:center">Descriptive Paper Review · ' + esc(c.year) + "</p>",
       "<p><strong>" + esc(c.studentName) + " · Roll " + esc(c.roll || "—") + "</strong><br>" +
-        esc(c.className) + " · " + esc(c.sectionName) + "<br>" + esc(c.examName) + " · " + esc(c.subject) + "</p>",
+        esc(c.className) + " · " + esc(c.sectionName) + "<br>" + esc(c.examName) + " · " + esc(c.subject) + " · " + esc(setLabel(c)) + "</p>",
       submission.paperOutdated ? '<p class="notice error">This report uses an earlier question paper. A fresh review is required for the latest assessment.</p>' : "",
       '<div class="totals"><strong>Review ' + (r.provisional ? "provisional subtotal" : "total") + ": " +
         esc(r.aiTotal ?? r.aiSubtotal) + " / " + esc(r.maxTotal) + "</strong>" +
@@ -934,7 +986,7 @@
     if (!rows.length) return;
     const summary = rows.map((r) => "<tr><td>" + esc(r.context.studentName) + " · " + esc(r.context.roll) +
       "</td><td>" + esc(r.context.className) + " / " + esc(r.context.sectionName) +
-      "</td><td>" + esc(r.context.examName) + " / " + esc(r.context.subject) +
+      "</td><td>" + esc(r.context.examName) + " / " + esc(r.context.subject) + " / " + esc(setLabel(r.context)) +
       "</td><td>" + esc(r.report.aiTotal ?? "Provisional " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) +
       "</td></tr>").join("");
     $("reportContent").innerHTML = "<h2>St. Patrick’s School</h2><h3>Combined Descriptive Review · " + esc(ctx().year) +
@@ -959,7 +1011,7 @@
     try {
       await document.fonts?.ready;
       const c = S.currentReport.context;
-      const filename = [c.examName, c.className, c.sectionName, c.subject, c.roll ? "Roll-" + c.roll : "", "Descriptive-Review",
+      const filename = [c.examName, c.className, c.sectionName, c.subject, c.subject ? "Set-" + setOf(c) : "", c.roll ? "Roll-" + c.roll : "", "Descriptive-Review",
         S.currentReport.revision ? "v" + S.currentReport.revision : ""].filter(Boolean).join("_")
         .replace(/[^\p{L}\p{N}._-]+/gu, "_") + ".pdf";
       await html2pdf().set({
@@ -1057,6 +1109,7 @@
       controls();
     });
     $("studentId").onchange = () => {
+      const previousStudent = S.lastContext?.studentId || "";
       if (S.pages.length) {
         if (confirm("Clear these images before changing student?"))
           clearPages();
@@ -1064,9 +1117,19 @@
           $("studentId").value = S.studentAtUpload || "";
         }
       }
+      if (ctx().studentId !== previousStudent && S.paperScope === scope(ctx()) && !S.paperLoading) selectStudentSet();
       S.lastContext = ctx();
       controls();
     };
+    $("studentPaperSet").onchange = () => {
+      if (!canChange()) {
+        $("studentPaperSet").value = S.lastContext?.paperSet || "";
+      } else {
+        clearPages(); S.lastContext = ctx();
+      }
+      showStudentPaper();
+    };
+    $("managePaperSet").onchange = showManagedPaper;
     $("galleryBtn").onclick = () => {
       S.studentAtUpload = ctx().studentId;
       $("gallery").click();
@@ -1083,15 +1146,16 @@
     $("questionPaper").onchange = controls;
     $("uploadPaperBtn").onclick = run(uploadPaper);
     $("viewPaperBtn").onclick = run(async () => {
-      if (!S.paper) return;
-      const blob = await request("/paper/" + S.paper.id + "/file", {
+      const paper = managedPaper();
+      if (!paper) return;
+      const blob = await request("/paper/" + paper.id + "/file", {
           binary: true,
         }),
         url = URL.createObjectURL(blob);
       S.urls.push(url);
       const a = document.createElement("a");
       a.href = url;
-      a.download = S.paper.name;
+      a.download = paper.name;
       a.click();
     });
     $("refreshBtn").onclick = run(async () => {
