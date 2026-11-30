@@ -177,8 +177,14 @@ require("node:test")(
             workerOnline: true,
             models: owner ? modelCatalog : [],
             defaultModel: owner ? modelCatalog[0]?.id || "" : "",
-            modelSelectionSupported: modelCatalog.length > 0,
+            modelSelectionSupported: owner && modelCatalog.length > 0,
           };
+        else if (p === "/settings/model") {
+          assert(owner);
+          const model = JSON.parse(options.body).model;
+          modelCatalog.sort((a, b) => Number(b.id === model) - Number(a.id === model));
+          value = { ok: true, defaultModel: model };
+        }
         else if (p === "/catalog")
           value = {
             classes: [{ id: "c7", name: "7th Class" }],
@@ -266,6 +272,16 @@ require("node:test")(
       function select(id, value) {
         $(id).value = value;
         $(id).dispatchEvent(new w.Event("change"));
+      }
+      assert.equal($("reviewSettings").hidden, !owner);
+      if (owner) {
+        select("defaultReviewModel", "model-two");
+        assert(!$("saveDefaultModelBtn").disabled);
+        $("saveDefaultModelBtn").click();
+        await wait(() => $("defaultModelStatus").textContent.includes("Default model saved"));
+        assert.equal(modelCatalog[0].id, "model-two");
+      } else {
+        assert($("saveDefaultModelBtn").disabled);
       }
       select("examId", "SA1");
       await wait(() => $("subject").options.length === 3);

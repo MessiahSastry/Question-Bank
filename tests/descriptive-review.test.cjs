@@ -451,6 +451,9 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(teacherSession.defaultModel, "");
   assert.deepEqual((await call("/session", "owner")).value.models, modelCatalog.models);
   assert.equal(teacherSession.workers.length, 0);
+  assert.equal((await call("/settings/model", "teacher", { model: "test-model-2" })).status, 403);
+  assert.equal((await call("/settings/model", "owner", { model: "unknown-model" })).status, 409);
+  assert.equal((await call("/settings/model", "owner", { model: "test-model" })).status, 200);
   assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 1, model: "unknown-model" })).status, 403);
   assert.equal(
     (await call("/submissions/" + sid + "/review", "teacher", { revision: 1 }))
@@ -590,6 +593,10 @@ test("authenticated submission, owner controls, replacement history and complete
     models: [{ id: "test-model-2", name: "Model Two" }], defaultModel: "test-model-2", ready: true,
   })).status, 200);
   assert.deepEqual((await call("/session", "owner")).value.models.map((m) => m.id), ["test-model-2"]);
+  assert.equal((await call("/session", "owner")).value.defaultModel, "test-model", "Catalog refresh must not overwrite the administrator setting");
+  assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 1, again: true })).status, 503);
+  assert.equal((await call("/settings/model", "owner", { model: "test-model-2" })).status, 200);
+  assert.equal((await call("/session", "owner")).value.defaultModel, "test-model-2");
   assert.equal((await call("/submissions/" + sid + "/review", "teacher", {
     revision: 1, again: true, model: "test-model",
   })).status, 403, "Teachers cannot override the configured model");

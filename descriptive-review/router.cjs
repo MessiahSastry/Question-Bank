@@ -527,11 +527,13 @@ module.exports = function createReviewRouter({
     }),
   );
 
+  const SETTINGS_ID = "school_review_settings";
   router.use(auth);
   router.get(
     "/session",
     asyncRoute(async (req, res) => {
       const activeWorkers = await onlineWorkers(), modelMap = new Map();
+      const settings = C.isInCharge(req.user) ? await read(SETTINGS_ID) : null;
       for (const w of activeWorkers)
         if (w.modelSelectionSupported)
           for (const model of w.models || [])
@@ -541,11 +543,31 @@ module.exports = function createReviewRouter({
         email: req.user.email,
         workerOnline: activeWorkers.length > 0,
         models: C.isInCharge(req.user) ? [...modelMap.values()] : [],
-        defaultModel: C.isInCharge(req.user) ? activeWorkers.find((w) => w.modelSelectionSupported)?.defaultModel || "" : "",
+        defaultModel: C.isInCharge(req.user) ? settings?.model || activeWorkers.find((w) => w.modelSelectionSupported)?.defaultModel || "" : "",
         modelSelectionSupported: C.isInCharge(req.user) && modelMap.size > 0,
         workers: C.isInCharge(req.user)
           ? activeWorkers.map((w) => ({ lastSeen: w.lastSeen, expiresAt: w.expiresAt })) : [],
       });
+    }),
+  );
+  router.post(
+    "/settings/model",
+    asyncRoute(async (req, res) => {
+      owner(req);
+      const model = C.text(req.body.model, 120);
+      const workers = await onlineWorkers();
+      const selected = workers.find((w) => w.modelSelectionSupported && w.models?.some((m) => m.id === model));
+      if (!selected) C.fail("This model is not available on a connected review computer.", 409);
+      await transaction(SETTINGS_ID, async (_old, tx) => {
+        const worker = decode(await tx.get(records.doc(selected.id)));
+        if (!worker || worker.revoked || worker.ready === false ||
+            worker.expiresAt <= Date.now() || worker.lastSeen <= Date.now() - 45000 ||
+            !worker.models?.some((m) => m.id === model))
+          C.fail("The review computer or model is no longer available. Refresh and retry.", 409);
+        return { id: SETTINGS_ID, kind: "settings", ownerUid: req.user.uid,
+          model, updatedAt: Date.now() };
+      });
+      res.json({ ok: true, defaultModel: model });
     }),
   );
   router.post(
@@ -859,13 +881,14 @@ module.exports = function createReviewRouter({
         );
       if (Object.hasOwn(req.body, "model"))
         C.fail("Review settings are managed by the Academic In-charge. Refresh this page and try again.", 403);
+      const settings = await read(SETTINGS_ID);
       const selectedWorker = workers.find((w) =>
-        w.modelSelectionSupported && w.defaultModel &&
-        w.models?.some((m) => m.id === w.defaultModel),
+        w.modelSelectionSupported && (settings?.model || w.defaultModel) &&
+        w.models?.some((m) => m.id === (settings?.model || w.defaultModel)),
       );
       if (!selectedWorker)
-        C.fail("The review computer is not ready. Contact the Academic In-charge.", 503);
-      const requestedModel = selectedWorker.defaultModel;
+        C.fail("The configured review settings are unavailable. Contact the Academic In-charge.", 503);
+      const requestedModel = settings?.model || selectedWorker.defaultModel;
       await transaction(r.id, async (old, tx) => {
         if (old && !C.canRead(req.user, old))
           C.fail("You can only review your own submissions.", 403);
@@ -874,10 +897,11 @@ module.exports = function createReviewRouter({
         const latest = await paperFor(old.context, tx);
         if (!latest) C.fail("Upload the matching question-paper PDF first.", 409);
         if (selectedWorker) {
+          const latestSettings = decode(await tx.get(records.doc(SETTINGS_ID)));
           const available = decode(await tx.get(records.doc(selectedWorker.id)));
           if (!available || available.revoked || available.ready === false ||
               available.expiresAt < Date.now() || available.lastSeen < Date.now() - 45000 ||
-              available.defaultModel !== requestedModel ||
+              (latestSettings?.model || available.defaultModel) !== requestedModel ||
               !available.models?.some((m) => m.id === requestedModel))
             C.fail("Review settings or the review computer have changed. Refresh and try again.", 409);
         }

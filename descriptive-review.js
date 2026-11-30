@@ -20,6 +20,9 @@
     currentReport: null,
     pendingReview: null,
     reviewStarting: false,
+    modelCatalog: [],
+    savedModel: "",
+    modelSaving: false,
   };
   const statusNames = {
     awaiting_paper: "Awaiting Question Paper",
@@ -668,10 +671,35 @@
       controls();
     }
   }
+  function syncModelSettings() {
+    $("reviewSettings").hidden = !S.inCharge;
+    const select = $("defaultReviewModel");
+    const rows = S.inCharge ? S.modelCatalog : [];
+    const prior = select.value;
+    const unsaved = prior && prior !== S.savedModel && rows.some((m) => m.id === prior);
+    const displayRows = [...rows];
+    if (S.inCharge && S.savedModel && !rows.some((m) => m.id === S.savedModel))
+      displayRows.unshift({ id: S.savedModel, name: S.savedModel + " (currently unavailable)" });
+    options("defaultReviewModel", displayRows, "Select default model", unsaved ? prior : S.savedModel);
+    select.disabled = !S.inCharge || !S.online || !rows.length || S.modelSaving;
+    $("saveDefaultModelBtn").disabled = select.disabled || !rows.some((m) => m.id === select.value) || select.value === S.savedModel;
+    dropdowns.get("defaultReviewModel")?.sync();
+    $("defaultModelHelp").textContent = !S.online
+      ? "Connect the review computer to change the saved model."
+      : S.savedModel && !rows.some((m) => m.id === S.savedModel)
+        ? "The saved model is unavailable. Choose another available model before starting new reviews."
+        : "Applies to new reviews and re-reviews. Existing queued or running reviews keep their original selection.";
+  }
   async function session() {
     const data = await request("/session");
     S.inCharge = data.inCharge;
     S.online = data.workerOnline;
+    const wasSaved = S.savedModel;
+    S.savedModel = S.inCharge ? data.defaultModel || "" : "";
+    S.modelCatalog = S.inCharge ? data.models || [] : [];
+    if (wasSaved !== S.savedModel && $("defaultReviewModel").value === wasSaved)
+      $("defaultReviewModel").value = "";
+    syncModelSettings();
     $("account").textContent =
       (S.inCharge ? "Academic In-charge · " : "Teacher · ") + data.email;
     $("inChargePanel").hidden = !S.inCharge;
@@ -1075,6 +1103,29 @@
     });
     $("modelDialog").addEventListener("close", () => {
       if (!S.reviewStarting) S.pendingReview = null;
+    });
+    $("defaultReviewModel").onchange = () => {
+      $("defaultModelStatus").hidden = true;
+      const select = $("defaultReviewModel");
+      $("saveDefaultModelBtn").disabled = !S.inCharge || S.modelSaving || !S.online ||
+        !S.modelCatalog.some((m) => m.id === select.value) || select.value === S.savedModel;
+    };
+    $("saveDefaultModelBtn").onclick = run(async () => {
+      const model = $("defaultReviewModel").value;
+      if (!S.inCharge || S.modelSaving || !S.modelCatalog.some((m) => m.id === model)) return;
+      S.modelSaving = true;
+      syncModelSettings();
+      try {
+        const data = await request("/settings/model", { method: "POST", body: { model } });
+        S.savedModel = data.defaultModel;
+        $("defaultReviewModel").value = S.savedModel;
+        notify("Default model saved. All new reviews will use this selection.", "success", "defaultModelStatus");
+      } catch (e) {
+        notify(e.message, "error", "defaultModelStatus");
+      } finally {
+        S.modelSaving = false;
+        syncModelSettings();
+      }
     });
     $("pairBtn").onclick = run(async () => {
       const data = await request("/pair", { method: "POST", body: {} });
