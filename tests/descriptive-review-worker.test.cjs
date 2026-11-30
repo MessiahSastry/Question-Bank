@@ -248,6 +248,14 @@ test("review pipeline uses shared criteria and produces AI-only marking with one
     assert.equal(result.questions[0].teacherMarks, null);
     assert.deepEqual(result.correctionReview, []);
     assert(requests.every((r) => r.model === "test-model"));
+    assert.equal(requests.length, 4, "Teacher-like marking uses the existing request count");
+    assert(requests.every((r) => r.instructions.includes("Avoid penalising the same underlying mistake repeatedly")));
+    assert(requests.every((r) => r.instructions.includes("including answers not anticipated in the shared criteria")));
+    assert.match(JSON.stringify(requests[0].input), /acceptable alternative methods/);
+    assert.match(JSON.stringify(requests[1].input), /without silently correcting/);
+    const gradingPrompt = JSON.stringify(requests[2].input);
+    for (const phrase of ["MATHEMATICS", "SCIENCE", "LANGUAGES", "SOCIAL STUDIES", "previously saved rubric is indicative", "prevents a fair score", "no single error is penalised twice"])
+      assert(gradingPrompt.includes(phrase), "Missing grading principle: " + phrase);
     assert(!JSON.stringify(requests[2].input).includes('"teacherMarks"'));
     assert.equal(outputs.length, 0);
   } finally {
