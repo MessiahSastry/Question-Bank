@@ -219,6 +219,25 @@ test("rubric recovery reopens original PDF and returns a provisional report rath
   assert.equal(empty.questions.length,0);
   assert.match(empty.summary,/not a zero score/);
 });
+test("invalid OR selections are recovered visually or withheld in a provisional report", async () => {
+  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+  const rubric={maxTotal:6,choiceGroups:[{id:"or",requiredCount:1}],questions:[{number:"1",maxMarks:2,question:"A",criteria:"A",choiceGroup:null},{number:"2a",maxMarks:4,question:"B",criteria:"B",choiceGroup:"or"},{number:"2b",maxMarks:4,question:"C",criteria:"C",choiceGroup:"or"}],paperReview:[]};
+  const record=(number,aiMarks,counted=true)=>({number,aiMarks,counted,pages:[1],reason:"Visible work",evidence:"Evidence"});
+  const initial={questions:[record("1",2),record("2a",4),record("2b",3)]};
+  let outputs=[initial,{questions:[record("2a",4,true),record("2b",3,false)]}], requests=[];
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV3:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const recovered=await reviewJob(args);
+  assert.equal(recovered.questions.filter(q=>q.counted).length,2);
+  assert.match(recovered.summary,/6 \/ 6/);
+  assert(requests[1].some(x=>x.type==="input_image"));
+  outputs=[initial,{questions:[record("2a",4,true),record("2b",3,true)]}];
+  const unresolved=await reviewJob(args);
+  assert.equal(unresolved.questions[0].aiMarks,2);
+  assert(unresolved.questions.slice(1).every(q=>q.aiMarks===null));
+  assert.equal(unresolved.questions.filter(q=>q.counted).length,2);
+  assert.match(unresolved.summary,/Provisional subtotal: 2 \/ 6/);
+  assert(unresolved.paperReview.some(s=>s.includes("Internal choice could not be verified")));
+});
 test("review-model selection never silently substitutes an unavailable model", async () => {
   const { chooseReviewModel } = await import("../descriptive-review-worker/review.mjs");
   const models = [{ id: "new-model" }, { id: "default-model" }];
