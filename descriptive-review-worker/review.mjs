@@ -17,7 +17,14 @@ const SUBJECTS = [
   "ENGLISH, TELUGU, HINDI and other LANGUAGES: assess comprehension, content, relevance, meaning, expression, supported interpretation, grammar, vocabulary, spelling, format and organisation according to the task; accept valid original expression. Evaluate in the required language and recognise its script and linguistic conventions. Do not penalise minor language errors in non-language subjects unless meaning or an explicit requirement is affected.",
   "SOCIAL STUDIES: assess factual accuracy, causes, consequences, evidence, relevant examples, maps, chronology and defensible interpretations. Do not require textbook wording. OTHER SUBJECTS: apply the appropriate disciplinary conventions."
 ].join("\n");
-const REPORT_SCHEMA = '{"questions":[{"number":"every rubric number exactly once","counted":true,"aiMarks":0,"pages":[1],"reason":"specific credit earned and justified deductions, with actionable correction","evidence":"short visible quote, calculation or description","needsVerification":false}],"summary":"specific student performance summary","strengths":["specific strengths"],"improvements":["specific actionable improvements"]}';
+const ANSWER_MAPPING_RULES = [
+  "Read every original answer image, including sideways or upside-down pages, in any uploaded order. Do not assume that answers are written in numerical order or that the last uploaded page contains the final question.",
+  "First reconcile visible answer content with the whole question paper: match distinctive equations, given values, names, terminology, concepts, passages, maps, tables, diagrams, graphs and relevant working. Consider adjoining pages, separate graph sheets and non-adjacent continuations. A question number is a clue, not a prerequisite for assessment. Missing, faint, cropped, duplicate or incorrect question numbers must not prevent credit when the content reliably identifies the question. Use several independent clues where needed; a generic topic match alone is insufficient. Never force an unrelated response onto an unmatched question simply because it is the only one left.",
+  "If the answer is identifiable despite missing or incorrect numbering, mark the complete visible work normally, including appropriate partial marks. Do not deduct for numbering alone; record the missing, unclear or incorrect number as a presentation observation, explain the match and cite all supporting original page numbers. Do not award the same work twice; distinguish separate answers that happen to share a page.",
+  "Before declaring an answer unattempted, inspect the entire supplied image collection and reconcile every potentially relevant unnumbered, misnumbered and unmatched piece of work, including separate illustrations and continuations. Never infer omission from the last page or missing number. If an answer may be present but its mapping is unresolved, or completeness is uncertain, use null rather than zero. A zero for an identified attempted answer is permitted only if its visible work earns no credit.",
+  "For each question return mappingStatus: numbered (reliably identified with correct visible number), content_matched (reliably identified from content despite missing/unclear/incorrect number), uncertain (possible answer but unresolved mapping or missing evidence), or unattempted (no response after full reconciliation). Return numberingIssue: missing, unclear, incorrect or none; matchBasis: concise specific visual evidence explaining the match, uncertainty or absence. Set allPagesChecked and unmatchedWorkChecked true only if the entire supplied script and potentially relevant unmatched work were actually inspected. These are evidence checks, not assumptions. Use the original printed question number as the output number."
+].join(" ");
+const REPORT_SCHEMA = '{"questions":[{"number":"every rubric number exactly once","counted":true,"aiMarks":0,"pages":[1],"reason":"specific credit earned and justified deductions, with actionable correction","evidence":"short visible quote, calculation or description","needsVerification":false,"mappingStatus":"numbered","numberingIssue":"none","matchBasis":"specific visual evidence","allPagesChecked":true,"unmatchedWorkChecked":true}],"summary":"specific student performance summary","strengths":["specific strengths"],"improvements":["specific actionable improvements"]}';
 function academicContext(job) {
   const c = job.context || {};
   return JSON.stringify({className:c.className || c.classId || "", subject:c.subject || "", examName:c.examName || c.examId || "", paperSet:c.paperSet || "1"});
@@ -55,6 +62,32 @@ export function rubricProblem(r) {
   if(!r.coverageIncomplete && r.printedDescriptiveTotal!=null && Math.abs(total-r.printedDescriptiveTotal)>0.001)
     return "The computed descriptive total "+total+" differs from the printed descriptive total "+r.printedDescriptiveTotal+".";
   return "";
+}
+function mappingConcern(q) {
+  if (!["numbered","content_matched","uncertain","unattempted"].includes(q.mappingStatus)) return true;
+  if (q.mappingStatus === "uncertain" || q.mappingStatus === "content_matched") return true;
+  if (q.mappingStatus === "unattempted") return q.counted === true || q.aiMarks > 0;
+  return !q.pages.length || !q.matchBasis?.trim() || ["missing","unclear","incorrect"].includes(q.numberingIssue);
+}
+function finishMapping(q, wholeScriptVerified) {
+  const status=q.mappingStatus, basis=typeof q.matchBasis==="string"?q.matchBasis.trim().slice(0,1000):"";
+  const knownIssue=["missing","unclear","incorrect"].includes(q.numberingIssue);
+  const matched=(status==="numbered"&&!knownIssue || status==="content_matched") && q.pages.length>0 && !!basis;
+  const absent=status==="unattempted" && q.pages.length===0 && q.allPagesChecked===true && q.unmatchedWorkChecked===true && wholeScriptVerified && !!basis;
+  const add=(s)=>{q.reason=(q.reason+" "+s).slice(0,6000);};
+  if(matched) {
+    if(status==="content_matched") add("Presentation observation: question number "+(knownIssue?q.numberingIssue:"not reliably visible")+". Answer identified from content: "+basis+". No marks deducted for numbering alone.");
+    return q;
+  }
+  if(absent && (q.aiMarks===0 || q.aiMarks===null)) {
+    // Only an explicitly verified absence may receive a counted zero.
+    return q;
+  }
+  // A genuinely unattempted non-counted OR alternative needs no score.
+  if(q.counted===false && q.aiMarks===null && status==="unattempted") return q;
+  q.aiMarks=null;
+  add("Answer identification or completeness requires verification. No marks have been finalised for this question; missing numbering alone is not evidence of non-attempt."+(basis?" Visual finding: "+basis:""));
+  return q;
 }
 function invalidChoiceGroups(raw, rubric) {
   return (rubric.choiceGroups || []).filter(group =>
@@ -129,7 +162,7 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   const all = images.map((_,i)=>i);
   progress("Direct visual evaluation by subject teacher");
   let graded = validateVisualResult(await run([
-    t(`Mark the student’s handwritten work DIRECTLY FROM THE ORIGINAL ANSWER IMAGES that follow. Do not produce a transcript first or grade from extracted text. Inspect every page, including diagrams, graphs, tables, equations, fractions, labels, chemical symbols, original language, crossed-out work and continuations. Match the actual answer to its question with visual evidence; do not guess numbering or missing content. Independently verify the solution before awarding each score. Use the shared rubric as guidance, not a rigid key. Evaluate only what the question tests; credit valid alternative answers and proportionate partial steps. For every question, including full marks, partial marks and zero, perform a senior-examiner self-check: verify the supporting image, mark allocation, all valid alternatives, justified deductions, choice rules and fair handling of ambiguity. Count all mandatory questions and the required number of alternatives according to printed instructions. If no excess-attempt rule is given, use the best valid permitted attempts consistently and flag material uncertainty. A zero requires confirmed absence of creditworthy work; null is required when missing or unreadable evidence prevents a fair score. Flag needsVerification=true for uncertain handwriting, ambiguous numbering, uncertain alternatives, diagrams, unclear calculations, questionable deductions, incomplete pages, doubtful full marks or any case where a second look is warranted. Supply original 1-based page references and short visible evidence, not an exhaustive transcription. Before finalising check all marks against maximum and avoid duplicate deductions. Return ${REPORT_SCHEMA}. aiMarks may be null and counted may be false. Academic context: ${context}\nSubject rules:\n${SUBJECTS}\nMarking criteria: ${JSON.stringify(rubric)}`),
+    t(`Mark the student’s handwritten work DIRECTLY FROM THE ORIGINAL ANSWER IMAGES that follow. Do not produce a transcript first or grade from extracted text. Inspect every page, including diagrams, graphs, tables, equations, fractions, labels, chemical symbols, original language, crossed-out work and continuations. Match the actual answer to its question with visual evidence, using the mandatory answer-mapping rules below; do not invent missing content. Independently verify the solution before awarding each score. Use the shared rubric as guidance, not a rigid key. Evaluate only what the question tests; credit valid alternative answers and proportionate partial steps. For every question, including full marks, partial marks and zero, perform a senior-examiner self-check: verify the supporting image, mark allocation, all valid alternatives, justified deductions, choice rules and fair handling of ambiguity. Count all mandatory questions and the required number of alternatives according to printed instructions. If no excess-attempt rule is given, use the best valid permitted attempts consistently and flag material uncertainty. A zero requires confirmed absence of creditworthy work; null is required when missing or unreadable evidence prevents a fair score. Flag needsVerification=true for uncertain handwriting, ambiguous numbering, uncertain alternatives, diagrams, unclear calculations, questionable deductions, incomplete pages, doubtful full marks or any case where a second look is warranted. Supply original 1-based page references and short visible evidence, not an exhaustive transcription. Before finalising check all marks against maximum and avoid duplicate deductions. Answer-mapping rules: ${ANSWER_MAPPING_RULES} Return ${REPORT_SCHEMA}. aiMarks may be null and counted may be false. Academic context: ${context}\nSubject rules:\n${SUBJECTS}\nMarking criteria: ${JSON.stringify(rubric)}`),
     ...imageEvidence(all)
   ]),rubric,images.length,{checkChoices:false});
   const choiceIssues=[];
@@ -137,25 +170,30 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   const mandatory=q=>!rubric.questions.find(x=>x.number===q.number).choiceGroup;
   graded.questions=graded.questions.map(q=>mandatory(q)?{...q,counted:true}:q);
   const badGroups = new Set(invalidChoiceGroups(graded,rubric).map(g=>g.id));
+  // When any mapping is doubtful, recheck the entire assignment so an answer can be moved from a wrong question without double credit.
+  const mappingSweep = graded.questions.some(mappingConcern);
   const firstTargets = graded.questions.filter(q => {
     const max = rubric.questions.find(x=>x.number===q.number).maxMarks;
     return q.needsVerification || q.aiMarks === null || q.aiMarks < max || badGroups.has(rubric.questions.find(x=>x.number===q.number).choiceGroup);
   });
   const targetedGroups = new Set(firstTargets.map(q=>rubric.questions.find(x=>x.number===q.number).choiceGroup).filter(Boolean));
-  const targets = graded.questions.filter(q=>firstTargets.includes(q)||targetedGroups.has(rubric.questions.find(x=>x.number===q.number).choiceGroup));
+  const targets = mappingSweep ? graded.questions : graded.questions.filter(q=>firstTargets.includes(q)||targetedGroups.has(rubric.questions.find(x=>x.number===q.number).choiceGroup));
+  let wholeScriptVerified=false;
   if (targets.length) {
-    progress(badGroups.size?"Rechecking internal choices against original answer images":"Senior examiner verification of uncertain and deducted marks");
-    const requiresAll = targets.some(q => q.aiMarks === null || q.aiMarks === 0 || !q.pages.length || q.needsVerification) || (rubric.choiceGroups || []).length > 0;
+    progress(mappingSweep?"Matching numbered and unnumbered answers across the complete script":badGroups.size?"Rechecking internal choices against original answer images":"Senior examiner verification of uncertain and deducted marks");
+    const requiresAll = mappingSweep || targets.some(q => q.aiMarks === null || q.aiMarks === 0 || !q.pages.length || q.needsVerification) || (rubric.choiceGroups || []).length > 0;
     const indices = requiresAll ? all : [...new Set(targets.flatMap(q=>q.pages.flatMap(n=>[n-2,n-1,n]).filter(i=>i>=0 && i<images.length)))].sort((a,b)=>a-b);
     const moderated = await run([
-      t(`Act as a senior subject examiner. Independently re-examine the supplied ORIGINAL ANSWER IMAGES for the target questions, not merely the initial review. The page labels retain the original page numbers. Verify marks, handwriting, alternatives, partial credit, missed answers, question mapping, conceptual accuracy and justified deductions. Give full marks where all essential requirements are met; retain valid deductions and do not inflate marks. Reconsider zeros carefully, and keep null if the evidence remains insufficient. If the supplied images are insufficient, request additional original pages by returning {"needsAllPages":true} rather than guessing. Return revised complete records for the target questions only, in {"questions":[{"number":"target question number","counted":true,"aiMarks":0,"pages":[1],"reason":"specific verified credit and deductions","evidence":"brief visible evidence","needsVerification":false}]}. For every targeted choice group, ALL alternatives and original pages are supplied. Independently locate all attempted alternatives; determine which answer or answers the examination permits counting. Follow the printed excess-attempt rule; only when no rule is specified use the best valid permitted attempts consistently. Return exactly requiredCount counted=true members of each group, including unattempted slots when fewer are attempted. Never count both sides of an OR pair. Do not alter other groups. If the choice cannot be resolved from visible evidence, return null marks for the affected alternatives rather than guessing. All mandatory questions must have counted=true. Academic context: ${context}\n${SUBJECTS}\nRubric: ${JSON.stringify(rubric)}\nTarget questions: ${JSON.stringify(targets.map(q=>q.number))}\nInitial scores and evidence (not a transcript, not authoritative): ${JSON.stringify(graded.questions)}`),
+      t(`Act as a senior subject examiner. Independently re-examine the supplied ORIGINAL ANSWER IMAGES for the target questions, not merely the initial review. The page labels retain the original page numbers. Apply the mandatory answer-mapping rules: ${ANSWER_MAPPING_RULES} When all questions are targeted, reconcile the entire script against all questions, allowing reassignment where supported by the content; remove duplicate credit. Verify marks, handwriting, alternatives, partial credit, missed answers, question mapping, conceptual accuracy and justified deductions. Give full marks where all essential requirements are met; retain valid deductions and do not inflate marks. Reconsider zeros carefully, and keep null if the evidence remains insufficient. If the supplied images are insufficient, request additional original pages by returning {"needsAllPages":true} rather than guessing. Return revised complete records for the target questions only, in {"questions":[{"number":"target question number","counted":true,"aiMarks":0,"pages":[1],"reason":"specific verified credit and deductions","evidence":"brief visible evidence","needsVerification":false,"mappingStatus":"numbered","numberingIssue":"none","matchBasis":"specific evidence","allPagesChecked":true,"unmatchedWorkChecked":true}]}. For every targeted choice group, ALL alternatives and original pages are supplied. Independently locate all attempted alternatives; determine which answer or answers the examination permits counting. Follow the printed excess-attempt rule; only when no rule is specified use the best valid permitted attempts consistently. Return exactly requiredCount counted=true members of each group, including unattempted slots when fewer are attempted. Never count both sides of an OR pair. Do not alter other groups. If the choice cannot be resolved from visible evidence, return null marks for the affected alternatives rather than guessing. All mandatory questions must have counted=true. Academic context: ${context}\n${SUBJECTS}\nRubric: ${JSON.stringify(rubric)}\nTarget questions: ${JSON.stringify(targets.map(q=>q.number))}\nInitial scores and evidence (not a transcript, not authoritative): ${JSON.stringify(graded.questions)}`),
       ...imageEvidence(indices)
     ]);
     let checked = moderated;
-    if (checked.needsAllPages === true && !requiresAll) {
+    let suppliedAll = requiresAll || indices.length===all.length;
+    if (checked?.needsAllPages === true && !requiresAll) {
+      suppliedAll=true;
       progress("Checking complete original script for unresolved evidence");
       checked = await run([
-        t(`Complete the senior examiner verification directly from all original answer images. Reassess only these target questions: ${JSON.stringify(targets.map(q=>q.number))}. Preserve counted flags, independently check the solution, visible work and partial credit; return null if fair scoring is impossible. Return {"questions":[{"number":"target number","counted":true,"aiMarks":0,"pages":[1],"reason":"verified reason","evidence":"visible evidence"}]}. Context: ${context}\n${SUBJECTS}\nRubric: ${JSON.stringify(rubric)}\nInitial assessment: ${JSON.stringify(graded.questions)}`),
+        t(`Complete the senior examiner verification directly from all original answer images. Reassess only these target questions: ${JSON.stringify(targets.map(q=>q.number))}. Apply the mandatory answer-mapping rules: ${ANSWER_MAPPING_RULES} Preserve counted flags, independently check the solution, visible work and partial credit; return null if fair scoring is impossible. Return {"questions":[{"number":"target number","counted":true,"aiMarks":0,"pages":[1],"reason":"verified reason","evidence":"visible evidence","mappingStatus":"numbered","numberingIssue":"none","matchBasis":"specific evidence","allPagesChecked":true,"unmatchedWorkChecked":true}]}. Context: ${context}\n${SUBJECTS}\nRubric: ${JSON.stringify(rubric)}\nInitial assessment: ${JSON.stringify(graded.questions)}`),
         ...imageEvidence(all)
       ]);
     }
@@ -166,9 +204,16 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
       choiceIssues.push("Senior examiner verification was incomplete for questions "+[...ids].join(", ")+". These marks remain unscored.");
     } else {
       const changes = new Map(checked.questions.map(q=>[q.number,q]));
-      graded = validateVisualResult({...graded,questions:graded.questions.map(q=>changes.get(q.number)||q).map(q=>mandatory(q)?{...q,counted:true}:q)},rubric,images.length,{checkChoices:false});
+      try {
+        graded = validateVisualResult({...graded,questions:graded.questions.map(q=>changes.get(q.number)||q).map(q=>mandatory(q)?{...q,counted:true}:q)},rubric,images.length,{checkChoices:false});
+        wholeScriptVerified=suppliedAll;
+      } catch(e) {
+        graded.questions=graded.questions.map(q=>ids.has(q.number)?{...q,aiMarks:null,mappingStatus:"uncertain",reason:"Examiner verification could not validate the returned assessment. Initial observation: "+q.reason}:q);
+        choiceIssues.push("Examiner verification was incomplete; affected marks remain unscored.");
+      }
     }
   }
+  graded.questions=graded.questions.map(q=>finishMapping({...q},wholeScriptVerified));
   // If visual moderation still cannot establish a valid choice, preserve other marks.
   // Required-count slots are structural placeholders ONLY, never guessed credited alternatives.
   for (const group of invalidChoiceGroups(graded,rubric)) {
@@ -180,7 +225,7 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   }
   graded=validateVisualResult(graded,rubric,images.length);
   progress("Validating marks and preparing the final report");
-  const questions = graded.questions.map(({needsVerification,...q})=>({...q,teacherMarks:null}));
+  const questions = graded.questions.map(({needsVerification,mappingStatus,numberingIssue,matchBasis,allPagesChecked,unmatchedWorkChecked,...q})=>({...q,teacherMarks:null}));
   // Deterministic summary avoids a further model call and cannot contradict moderated scores.
   const counted = questions.filter(q=>q.counted), uncertain = counted.filter(q=>q.aiMarks===null);
   const subtotal = Math.round(counted.reduce((sum,q)=>sum+(q.aiMarks??0),0)*100)/100;

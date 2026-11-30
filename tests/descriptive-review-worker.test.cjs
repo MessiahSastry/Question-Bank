@@ -161,8 +161,8 @@ test("ChatGPT callback verifies signature, audience, nonce, identity and granted
 test("direct visual teacher marking uses original images for grading and moderation; old cache is regenerated", async () => {
   const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
   const rubric={maxTotal:4,choiceGroups:[],questions:[{number:"1",question:"Explain A",maxMarks:4,choiceGroup:null,criteria:"Four points"}],paperReview:["Clear question"]};
-  const initial={questions:[{number:"1",counted:true,aiMarks:2,pages:[1],reason:"Two points",evidence:"Visible work",needsVerification:true}]};
-  const moderated={questions:[{number:"1",counted:true,aiMarks:3,pages:[1],reason:"Three valid points",evidence:"Visible work"}]};
+  const initial={questions:[{number:"1",counted:true,aiMarks:2,pages:[1],reason:"Two points",evidence:"Visible work",mappingStatus:"numbered",matchBasis:"Visible numbered answer",needsVerification:true}]};
+  const moderated={questions:[{number:"1",counted:true,aiMarks:3,pages:[1],reason:"Three valid points",evidence:"Visible work",mappingStatus:"numbered",matchBasis:"Visible numbered answer"}]};
   const outputs=[rubric,initial,moderated], requests=[];
   const inference=async (token,model,instructions,content)=>{
     requests.push({model,instructions,content}); return {value:outputs.shift()};
@@ -206,7 +206,7 @@ test("rubric recovery reopens original PDF and returns a provisional report rath
   const base={maxTotal:4,choiceGroups:[],questions:[{number:"1",question:"Explain A",maxMarks:4,choiceGroup:null,criteria:"Four points"}],paperReview:[]};
   const bad={...base,maxTotal:10};
   const subset={...base,coverageIncomplete:true,printedDescriptiveTotal:10,paperIssues:["Q2 marks unreadable"]};
-  let outputs=[bad,subset,{questions:[{number:"1",counted:true,aiMarks:4,pages:[1],reason:"Four correct points",evidence:"Visible work"}]}],requests=[];
+  let outputs=[bad,subset,{questions:[{number:"1",counted:true,aiMarks:4,pages:[1],reason:"Four correct points",evidence:"Visible work",mappingStatus:"numbered",matchBasis:"Visible numbered answer"}]}],requests=[];
   const args={job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"):({rubric:b.rubric,rubricVersion:b.rubricVersion}),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
   const partial=await reviewJob(args);
   assert.equal(requests.length,3);
@@ -222,7 +222,7 @@ test("rubric recovery reopens original PDF and returns a provisional report rath
 test("invalid OR selections are recovered visually or withheld in a provisional report", async () => {
   const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
   const rubric={maxTotal:6,choiceGroups:[{id:"or",requiredCount:1}],questions:[{number:"1",maxMarks:2,question:"A",criteria:"A",choiceGroup:null},{number:"2a",maxMarks:4,question:"B",criteria:"B",choiceGroup:"or"},{number:"2b",maxMarks:4,question:"C",criteria:"C",choiceGroup:"or"}],paperReview:[]};
-  const record=(number,aiMarks,counted=true)=>({number,aiMarks,counted,pages:[1],reason:"Visible work",evidence:"Evidence"});
+  const record=(number,aiMarks,counted=true)=>({number,aiMarks,counted,pages:[1],reason:"Visible work",evidence:"Evidence",mappingStatus:"numbered",matchBasis:"Visible numbered answer"});
   const initial={questions:[record("1",2),record("2a",4),record("2b",3)]};
   let outputs=[initial,{questions:[record("2a",4,true),record("2b",3,false)]}], requests=[];
   const args={job:{id:"j",claim:"c",paper:{visualRubricV3:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
@@ -237,6 +237,28 @@ test("invalid OR selections are recovered visually or withheld in a provisional 
   assert.equal(unresolved.questions.filter(q=>q.counted).length,2);
   assert.match(unresolved.summary,/Provisional subtotal: 2 \/ 6/);
   assert(unresolved.paperReview.some(s=>s.includes("Internal choice could not be verified")));
+});
+test("unnumbered and reordered graph answers are assessed by content; uncertain absence never becomes zero", async () => {
+  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+  const rubric={maxTotal:10,choiceGroups:[],questions:[{number:"1",maxMarks:2,question:"Define a variable",criteria:"Definition",choiceGroup:null},{number:"33a",maxMarks:8,question:"Graph x-y+1=0 and 3x+2y-12=0",criteria:"Graph and solution",choiceGroup:null}]};
+  const numbered={number:"1",aiMarks:2,counted:true,pages:[3],reason:"Correct definition",evidence:"Definition",mappingStatus:"numbered",matchBasis:"Numbered definition on page 3"};
+  const missed={number:"33a",aiMarks:0,counted:true,pages:[],reason:"Not located",evidence:"",mappingStatus:"unattempted",matchBasis:"No number found",allPagesChecked:true,unmatchedWorkChecked:false};
+  const identified={...missed,aiMarks:7,pages:[1,2],reason:"Correct equations and graph; one error",mappingStatus:"content_matched",numberingIssue:"missing",matchBasis:"Both exact equations and intersection appear on pages 1 and 2"};
+  let outputs=[{questions:[numbered,missed]},{questions:[numbered,identified]}],requests=[];
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV3:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"},{type:"image/jpeg"},{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const result=await reviewJob(args);
+  assert.equal(result.questions[1].aiMarks,7);
+  assert.match(result.questions[1].reason,/No marks deducted for numbering alone/);
+  assert.deepEqual(result.questions[1].pages,[1,2]);
+  assert(requests[1].filter(x=>x.type==="input_image").length===3);
+  assert.match(requests[1][0].text,/do not assume/i);
+  outputs=[{questions:[numbered,missed]},{questions:[numbered,missed]}];
+  const uncertain=await reviewJob(args);
+  assert.equal(uncertain.questions[1].aiMarks,null);
+  assert.match(uncertain.summary,/Provisional subtotal: 2 \/ 10/);
+  outputs=[{questions:[numbered,missed]},{questions:[numbered,{...missed,matchBasis:"All pages and unassigned work checked; no response matches",unmatchedWorkChecked:true}]}];
+  const absent=await reviewJob(args);
+  assert.equal(absent.questions[1].aiMarks,0);
 });
 test("review-model selection never silently substitutes an unavailable model", async () => {
   const { chooseReviewModel } = await import("../descriptive-review-worker/review.mjs");
