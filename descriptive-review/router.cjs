@@ -152,13 +152,30 @@ module.exports = function createReviewRouter({
     }
     return result;
   }
-  async function paperFor(c, tx) {
+  async function paperFor(c, tx, includeArchived = false) {
     const get = async (id) =>
       tx ? decode(await tx.get(records.doc(id))) : read(id);
     const local = await get(C.key("paper", c));
-    if (local) return local.archivedAt ? null : local;
+    if (local) return local.archivedAt && !includeArchived ? null : local;
     const shared = await get(C.key("paper", { ...c, sectionId: "*" }));
-    return shared?.archivedAt ? null : shared;
+    return shared?.archivedAt && !includeArchived ? null : shared;
+  }
+  // Archived papers remain hidden from new submissions. Only explicitly approved
+  // re-reviews (and retries of those jobs) can use them.
+  async function reviewPaperFor(script, tx) {
+    return paperFor(script.context, tx, script.allowArchivedPaper === true);
+  }
+  async function submissionPaper(script) {
+    if (script.paperId && script.paperRevision) {
+      const current = await read(script.paperId);
+      if (current?.revision === script.paperRevision) return current;
+      const historical = await read(script.paperId + "_v" + script.paperRevision);
+      if (historical?.kind === "paper_history" && historical.revision === script.paperRevision) return historical;
+      C.fail("The exact question-paper version used for this submission is unavailable.", 404);
+    }
+    const paper = await paperFor(script.context);
+    if (!paper) C.fail("Upload the matching question-paper PDF first.", 404);
+    return paper;
   }
   function paperMetadata(paper, user) {
     return paper && !paper.archivedAt ? {
@@ -221,6 +238,7 @@ module.exports = function createReviewRouter({
       delete script.paperId;
       delete script.paperRevision;
     }
+    if (!paper || !paper.archivedAt) delete script.allowArchivedPaper;
     script.attempts = 0;
     script.updatedAt = Date.now();
     delete script.claim;
@@ -421,7 +439,7 @@ module.exports = function createReviewRouter({
             if (!canRun && targetReady) return null;
             old.requestedWorkerId = worker.id;
           }
-          const latest = await paperFor(old.context, tx);
+          const latest = await reviewPaperFor(old, tx);
           if (!matchesPaper(old, latest)) resetForPaper(old, latest);
           if (!latest) return old;
           if ((old.attempts || 0) >= 3) {
@@ -481,7 +499,7 @@ module.exports = function createReviewRouter({
     asyncRoute(async (req, res) => {
       const worker = await workerAuth(req),
         r = await claimed(req, worker);
-      const paper = await paperFor(r.context);
+      const paper = await reviewPaperFor(r);
       if (!matchesPaper(r, paper)) C.fail("Question paper changed. The latest paper must be used.", 409);
       let file;
       if (req.body.paper === true) {
@@ -505,7 +523,7 @@ module.exports = function createReviewRouter({
       if (version) rubric.paperReview = Array.isArray(req.body.rubric.paperReview) ? req.body.rubric.paperReview.filter(x=>typeof x==="string").slice(0,30).map(x=>x.slice(0,3000)) : [];
       let actual;
       await transaction(r.paperId, async (old, tx) => {
-        const latest = await paperFor(r.context, tx);
+        const latest = await reviewPaperFor(r, tx);
         if (!old || old.revision !== r.paperRevision || !matchesPaper(r, latest))
           C.fail("Question paper changed.", 409);
         if (version) {
@@ -536,7 +554,7 @@ module.exports = function createReviewRouter({
           old.status !== "reviewing"
         )
           C.fail("Submission changed during review.", 409);
-        const latest = await paperFor(old.context, tx);
+        const latest = await reviewPaperFor(old, tx);
         if (!matchesPaper(old, latest)) {
           paperChanged = true;
           return resetForPaper(old, latest);
@@ -572,7 +590,7 @@ module.exports = function createReviewRouter({
         r = await claimed(req, worker);
       await transaction(r.id, async (old, tx) => {
         if (old?.claim !== r.claim) C.fail("Submission changed.", 409);
-        const latest = await paperFor(old.context, tx);
+        const latest = await reviewPaperFor(old, tx);
         if (!matchesPaper(old, latest)) return resetForPaper(old, latest);
         old.status = "failed";
         old.failure = C.text(req.body.message, 500);
@@ -929,6 +947,14 @@ module.exports = function createReviewRouter({
     }),
   );
   router.get(
+    "/submissions/:id/question-paper",
+    asyncRoute(async (req, res) => {
+      const script = await getScript(req);
+      const paper = await submissionPaper(script);
+      sendFile(res, await bytes(paper.file), paper.file.type);
+    }),
+  );
+  router.get(
     "/submissions/:id/pages/:page",
     asyncRoute(async (req, res) => {
       const r = await getScript(req),
@@ -981,8 +1007,9 @@ module.exports = function createReviewRouter({
       await transaction(r.id, async (old, tx) => {
         if (!old || !C.canRead(req.user, old)) C.fail("Submission unavailable.", 403);
         expectedRevision(req.body.revision, old);
-        if (!["pending", "failed", "needs_images"].includes(old.status) || old.report)
-          C.fail("Only unfinished scripts without an active review can change sets.", 409);
+        const completed = old.status === "completed" && !!old.report;
+        if (completed ? !C.isInCharge(req.user) : (!["pending", "failed", "needs_images"].includes(old.status) || !!old.report))
+          C.fail("Only the Academic In-charge can change a completed report's set. Active reviews cannot change sets.", 409);
         const c = { ...old.context, paperSet: set };
         const paper = await paperFor(c, tx);
         if (!paper) C.fail("Select an available question paper set.", 409);
@@ -992,6 +1019,10 @@ module.exports = function createReviewRouter({
         resetForPaper(old, null);
         old.context = c;
         old.revision += 1;
+        delete old.report;
+        delete old.reviewedAt;
+        delete old.model;
+        delete old.allowArchivedPaper;
         delete old.requestedModel;
         delete old.requestedWorkerId;
         return old;
@@ -1003,10 +1034,14 @@ module.exports = function createReviewRouter({
     "/submissions/:id/review",
     asyncRoute(async (req, res) => {
       const r = await getScript(req),
-        paper = await paperFor(r.context),
-        again = req.body.again === true;
-      if (r.report && r.paperId && (await read(r.paperId))?.archivedAt) C.fail("This set is archived. Its completed report is preserved.", 409);
-      if (!paper) C.fail("Upload the matching question-paper PDF first.", 409);
+        again = req.body.again === true,
+        allowArchived = r.allowArchivedPaper === true || (again && req.body.useArchivedPaper === true),
+        paper = await paperFor(r.context, undefined, allowArchived);
+      if (again && req.body.useArchivedPaper === true && !C.isInCharge(req.user))
+        C.fail("Only the Academic In-charge can approve review with an archived question paper.", 403);
+      if (!paper) C.fail("Upload or select the correct active question paper set first, or ask the Academic In-charge to approve the archived paper.", 409);
+      if (paper.archivedAt && (!allowArchived || (again && req.body.useArchivedPaper !== true)))
+        C.fail("Confirm use of the archived question paper before reviewing again.", 409);
       const workers = await onlineWorkers();
       if (!workers.length)
         C.fail(
@@ -1028,9 +1063,11 @@ module.exports = function createReviewRouter({
           C.fail("You can only review your own submissions.", 403);
         if (!old || old.revision !== Number(req.body.revision))
           C.fail("Submission changed. Refresh first.", 409);
-        const latest = await paperFor(old.context, tx);
-        if (old.report && old.paperId && decode(await tx.get(records.doc(old.paperId)))?.archivedAt) C.fail("This set is archived. Its completed report is preserved.", 409);
-        if (!latest) C.fail("Upload the matching question-paper PDF first.", 409);
+        const latest = await paperFor(old.context, tx, allowArchived);
+        if (!latest || latest.id !== paper.id || latest.revision !== paper.revision || !!latest.archivedAt !== !!paper.archivedAt)
+          C.fail("Question paper changed. Refresh and verify the correct paper before reviewing.", 409);
+        if (latest.archivedAt && (!allowArchived || (again && req.body.useArchivedPaper !== true)))
+          C.fail("Confirm use of the archived question paper before reviewing again.", 409);
         if (selectedWorker) {
           const latestSettings = decode(await tx.get(records.doc(SETTINGS_ID)));
           const available = decode(await tx.get(records.doc(selectedWorker.id)));
@@ -1069,6 +1106,8 @@ module.exports = function createReviewRouter({
           delete old.leaseUntil;
         }
         old.status = "queued";
+        if (latest.archivedAt) old.allowArchivedPaper = true;
+        else delete old.allowArchivedPaper;
         old.paperId = latest.id;
         old.paperRevision = latest.revision;
         old.attempts = 0;

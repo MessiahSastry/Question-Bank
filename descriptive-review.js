@@ -820,13 +820,15 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Completed report preserved.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + (r.report.assessmentUnavailable ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button>${["pending","failed","needs_images"].includes(r.status) && !r.report ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${r.paperArchived ? "" : `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>`}` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Previous report preserved. The Academic In-charge can preview, change the set or review again.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + (r.report.assessmentUnavailable ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button><button data-action="preview-paper" data-id="${esc(r.id)}">Preview Question Paper</button>${(["pending","failed","needs_images"].includes(r.status) && !r.report) || (S.inCharge && r.status === "completed" && r.report) ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${!r.paperArchived || S.inCharge ? `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
   }
   async function confirmReview(submission, again) {
     S.pendingReview = { submission, again };
+    $("archivedReviewNotice").hidden = !submission.paperArchived;
+    $("startReviewBtn").textContent = submission.paperArchived ? "Use Archived Paper and Review" : "Start Review";
     $("modelError").hidden = true;
     $("reviewTarget").textContent = submission.context.studentName + " · " +
       submission.context.examName + " · " + submission.context.subject;
@@ -841,7 +843,7 @@
     $("cancelModelBtn").disabled = true;
     try {
       await request("/submissions/" + r.id + "/review", {
-        method: "POST", body: { revision: r.revision, again },
+        method: "POST", body: { revision: r.revision, again, ...(r.paperArchived ? { useArchivedPaper: true } : {}) },
       });
       S.pendingReview = null;
       $("modelDialog").close();
@@ -895,6 +897,17 @@
           }
           break;
         }
+        case "preview-paper": {
+          const blob = await request("/submissions/" + r.id + "/question-paper", { binary: true });
+          if (S.paperPreviewUrl) URL.revokeObjectURL(S.paperPreviewUrl);
+          S.paperPreviewUrl = URL.createObjectURL(blob);
+          $("paperPreviewTitle").textContent = "Question Paper · " + r.context.examName + " · " + r.context.subject + " · " + setLabel(r.context);
+          $("paperPreviewNote").textContent = r.paperRevision ? "Paper version " + r.paperRevision + " associated with this submission." : "Currently selected question paper.";
+          $("paperPreviewFrame").src = S.paperPreviewUrl;
+          $("paperPreviewDownload").href = S.paperPreviewUrl;
+          $("paperPreviewDialog").showModal();
+          break;
+        }
         case "change-set": {
           const data = await request("/paper?" + new URLSearchParams(r.context));
           const choices = (data.papers || []).filter(p => setOf(p) !== setOf(r.context));
@@ -902,7 +915,7 @@
           $("changeSetTarget").textContent = r.context.studentName + " · Current: " + setLabel(r.context);
           options("changeSetSelect", choices.map(p => ({ id: setOf(p), name: setLabel(p) + " · " + p.name })), "Select another set");
           $("changeSetError").hidden = !!choices.length;
-          $("changeSetError").textContent = choices.length ? "" : "Upload another question paper set first.";
+          $("changeSetError").textContent = choices.length ? "" : "Upload the correct PDF as a new set for this examination and subject in Question Paper Management, then return here. Existing answer pages and reports will be retained.";
           $("saveChangeSetBtn").disabled = true;
           $("changeSetDialog").showModal();
           break;
@@ -1212,14 +1225,21 @@
     $("saveChangeSetBtn").onclick = run(async () => {
       const r = S.changeSetRecord, paperSet = $("changeSetSelect").value;
       if (!r || !paperSet) return;
+      if (r.report && !confirm("Change the question paper set? The current report will be preserved under Previous Versions and the uploaded answer pages will be retained.")) return;
       $("saveChangeSetBtn").disabled = true;
       try {
         await request("/submissions/" + r.id + "/paper-set", { method: "POST", body: { revision: r.revision, paperSet } });
         $("changeSetDialog").close();
-        notify("Question paper set changed. Answer pages retained.", "success");
+        notify("Question paper set changed. Answer pages retained; earlier reports are available under Previous Versions. Start a fresh review when ready.", "success");
         await loadQueue();
       } catch (e) { notify(e.message, "error", "changeSetError"); }
       finally { $("saveChangeSetBtn").disabled = false; }
+    });
+    $("paperPreviewDialog").addEventListener("close", () => {
+      $("paperPreviewFrame").removeAttribute("src");
+      $("paperPreviewDownload").removeAttribute("href");
+      if (S.paperPreviewUrl) URL.revokeObjectURL(S.paperPreviewUrl);
+      S.paperPreviewUrl = null;
     });
     $("modelDialog").addEventListener("cancel", (event) => {
       if (S.reviewStarting) event.preventDefault();
