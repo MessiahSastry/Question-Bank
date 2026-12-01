@@ -193,6 +193,45 @@ function strings(a) {
     fail("AI returned invalid observations.");
   return a;
 }
+// Printed main questions, independently scored rows, and required attempts are
+// different units. Subparts share a main identifier; OR alternatives can share it.
+function mainQuestionId(q) {
+  const label = String(typeof q.mainNumber === "string" && q.mainNumber.trim() ? q.mainNumber : q.number).trim().replace(/^q(?:uestion)?\.?\s*(?=\d)/i,"");
+  const m = label.match(/^(?:(?:section\s+)?([a-z])[\s:.-]+)?(\d+)(?=$|[a-z\s.():-])/i);
+  return m ? (m[1] ? m[1].toUpperCase()+":" : "")+String(Number(m[2])) : label.toUpperCase();
+}
+function printedCountProblem(inv) {
+  if (inv.printedCount == null) return "";
+  if (!Number.isInteger(inv.printedCount) || inv.printedCount < 1) return "Printed question count is invalid.";
+  const mainCount = new Set(inv.questions.map(mainQuestionId)).size;
+  // Determine required main-question count only when the flat choice groups
+  // establish it unambiguously. Do not conflate subpart rows with main questions.
+  const mandatory = new Set(inv.questions.filter(q=>!q.choiceGroup).map(mainQuestionId));
+  const fixed = new Set(mandatory);
+  let variable = 0, ambiguous = false;
+  const variableIds = new Set();
+  for (const g of inv.choiceGroups) {
+    const members = inv.questions.filter(q=>q.choiceGroup===g.id);
+    const ids = new Set(members.map(mainQuestionId));
+    if (ids.size === 1) {
+      const id = [...ids][0];
+      if (variableIds.has(id)) ambiguous=true;
+      fixed.add(id);
+    } else if (ids.size === members.length && g.requiredCount === members.length) {
+      for(const id of ids){if(variableIds.has(id)) ambiguous=true;fixed.add(id);}
+    } else if (ids.size === members.length && Number.isInteger(g.requiredCount) && g.requiredCount>0 && g.requiredCount<ids.size) {
+      if ([...ids].some(id=>fixed.has(id)||variableIds.has(id))) ambiguous=true;
+      for(const id of ids) variableIds.add(id);
+      variable+=g.requiredCount;
+    } else ambiguous=true;
+  }
+  const required = ambiguous ? null : fixed.size+variable;
+  const basis = inv.printedCountBasis;
+  const ok = basis === "main" ? mainCount === inv.printedCount
+    : basis === "required_main" ? required === inv.printedCount
+    : basis == null ? (mainCount === inv.printedCount || required === inv.printedCount) : false;
+  return ok ? "" : "Printed question count could not be reconciled: printed "+inv.printedCount+", identified "+mainCount+" main question(s)"+(required==null?"":", "+required+" required main question(s)")+".";
+}
 function coverageProblem(r) {
   const inv = r?.inventory;
   if (!r || !Array.isArray(r.questions) || !Array.isArray(r.choiceGroups) ||
@@ -229,10 +268,9 @@ function coverageProblem(r) {
   for (const g of inv.choiceGroups)
     if (!r.choiceGroups.some(x => x.id === g.id && x.requiredCount === g.requiredCount))
       return "Choice rule differs from the independent inventory.";
-  if (!r.coverageIncomplete && inv.printedCount != null) {
-    const counted = r.questions.filter(q => !q.choiceGroup).length + r.choiceGroups.reduce((n,g) => n + g.requiredCount,0);
-    if (!Number.isInteger(inv.printedCount) || counted !== inv.printedCount)
-      return "Counted questions differ from the printed question count.";
+  if (!r.coverageIncomplete) {
+    const problem = printedCountProblem(inv);
+    if (problem) return problem;
   }
   return "";
 }

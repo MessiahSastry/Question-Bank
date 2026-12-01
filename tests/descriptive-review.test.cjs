@@ -881,3 +881,37 @@ test("v4 backend rejects shortened written-paper rubrics and keeps unreadable kn
   assert.equal(assessed.aiTotal,null);
   assert.equal(assessed.aiSubtotal,3);
 });
+
+function englishStructure(split=false) {
+  const questions=[], choiceGroups=[];
+  const parts={16:[1,1,1,1,1],21:[1,1],22:[1,1,1,1],23:[1,1],24:[1,1],25:[1,1],27:[1,1,1,1],28:[1,1,1,1],29:[1,1],30:[1,1],31:[1,1],32:[1,1],33:[1,1],34:[0.5,0.5,0.5,0.5]};
+  const row=(number,maxMarks,choiceGroup=null)=>({number,maxMarks,choiceGroup,question:"Question "+number,criteria:"Verified item(s)"});
+  for(let i=1;i<=34;i++){
+    const marks=i<=5?2:i<=15?1:i<=17?5:[22,27,28].includes(i)?4:2;
+    if(split&&parts[i])parts[i].forEach((m,j)=>questions.push(row(i+"("+String.fromCharCode(97+j)+")",m)));
+    else questions.push(row(String(i),marks));
+  }
+  for(let i=35;i<=37;i++){
+    choiceGroups.push({id:"or"+i,requiredCount:1});
+    for(const alt of ["A","B"])questions.push(row(i+alt,10,"or"+i));
+  }
+  return {maxTotal:100,questions,choiceGroups,paperReview:[]};
+}
+test("backend validates English main-question count independently of subpart rows and alternatives", () => {
+  for (const split of [false,true]) {
+    const r=englishStructure(split);
+    const inventory={printedPaperTotal:100,printedDescriptiveTotal:100,separateMarks:0,scopeEvidence:"37 main questions, all written, Q35–37 have OR alternatives",printedCount:37,printedCountBasis:"main",coverageIncomplete:false,paperIssues:[],questions:r.questions.map(({number,maxMarks,choiceGroup})=>({number,maxMarks,choiceGroup})),choiceGroups:r.choiceGroups};
+    const raw={...r,inventory,printedDescriptiveTotal:100,coverageIncomplete:false};
+    const opts={allowIncomplete:true,requireInventory:true};
+    const verified=C.validateRubric(raw,opts);
+    const result=C.validateReport({ ...report,questions:r.questions.map(q=>({number:q.number,counted:!q.choiceGroup||q.number.endsWith("A"),aiMarks:q.maxMarks,teacherMarks:null,pages:[1],reason:"Correct answer",evidence:"Visible work"}))},verified,1);
+    assert.equal(result.aiTotal,100);
+    assert.throws(()=>C.validateRubric({...raw,inventory:{...inventory,printedCount:38}},opts),/Printed question count/);
+    const incomplete=C.validateRubric({...raw,coverageIncomplete:true,paperIssues:["Printed count requires verification."],inventory:{...inventory,coverageIncomplete:true,printedCount:38}},opts);
+    const partial=C.validateReport({...report,questions:result.questions},incomplete,1);
+    assert.equal(partial.aiTotal,null);
+    assert.equal(partial.aiSubtotal,100);
+    assert.equal(partial.maxTotal,100);
+    assert(partial.provisional);
+  }
+});

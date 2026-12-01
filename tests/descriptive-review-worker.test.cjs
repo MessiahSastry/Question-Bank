@@ -287,3 +287,46 @@ test("full written paper inventory prevents silently dropping seven one-mark que
   assert(requests[0][0].text.includes("A one-mark or objective-format question is NOT automatically OMR"));
   assert.equal(requests.length,4);
 });
+
+function englishStructure(split=false) {
+  const questions=[], choiceGroups=[];
+  const parts={16:[1,1,1,1,1],21:[1,1],22:[1,1,1,1],23:[1,1],24:[1,1],25:[1,1],27:[1,1,1,1],28:[1,1,1,1],29:[1,1],30:[1,1],31:[1,1],32:[1,1],33:[1,1],34:[0.5,0.5,0.5,0.5]};
+  const row=(number,maxMarks,choiceGroup=null)=>({number,maxMarks,choiceGroup,question:"Question "+number,criteria:"Verified item(s)"});
+  for(let i=1;i<=34;i++){
+    const marks=i<=5?2:i<=15?1:i<=17?5:[22,27,28].includes(i)?4:2;
+    if(split&&parts[i])parts[i].forEach((m,j)=>questions.push(row(i+"("+String.fromCharCode(97+j)+")",m)));
+    else questions.push(row(String(i),marks));
+  }
+  for(let i=35;i<=37;i++){
+    choiceGroups.push({id:"or"+i,requiredCount:1});
+    for(const alt of ["A","B"])questions.push(row(i+alt,10,"or"+i));
+  }
+  return {maxTotal:100,questions,choiceGroups,paperReview:[]};
+}
+test("English paper 37 main questions, 100 marks: grouped or split compulsory subparts and three OR pairs", async () => {
+  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+  for (const split of [false,true]) {
+    const r=englishStructure(split);
+    const inv=inventoryFor(r,{printedCount:37,printedCountBasis:"main"});
+    const grade={questions:r.questions.map(q=>({number:q.number,counted:!q.choiceGroup||q.number.endsWith("A"),aiMarks:q.maxMarks,pages:[1],reason:"All items correct",evidence:"Visible answer",mappingStatus:"numbered",matchBasis:"Visible answer"}))};
+    const outputs=[inv,r,grade]; let saved;
+    const report=await reviewJob({job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
+    assert.equal(saved.maxTotal,100);
+    assert.equal(saved.coverageIncomplete,false);
+    assert.equal(report.questions.filter(q=>q.counted).reduce((n,q)=>n+q.aiMarks,0),100);
+    assert.match(report.summary,/100 \/ 100/);
+    assert.equal(outputs.length,0);
+  }
+});
+test("count-only discrepancy persists in a provisional report instead of stopping", async () => {
+  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+  const r=englishStructure(false),inv=inventoryFor(r,{printedCount:38,printedCountBasis:"main"});
+  const grade={questions:r.questions.map(q=>({number:q.number,counted:!q.choiceGroup||q.number.endsWith("A"),aiMarks:q.maxMarks,pages:[1],reason:"All items correct",evidence:"Visible answer",mappingStatus:"numbered",matchBasis:"Visible answer"}))};
+  const outputs=[inv,inv,r,grade];let saved;
+  const report=await reviewJob({job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
+  assert(saved.coverageIncomplete);
+  assert(saved.paperIssues.some(x=>x.includes("38")&&x.includes("37")));
+  assert.match(report.summary,/Provisional/);
+  assert.equal(saved.maxTotal,100);
+  assert.equal(outputs.length,0);
+});
