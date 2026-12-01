@@ -195,7 +195,10 @@ function strings(a) {
 }
 function coverageProblem(r) {
   const inv = r?.inventory;
-  if (!inv || !Array.isArray(inv.questions) || !Array.isArray(inv.choiceGroups) ||
+  if (!r || !Array.isArray(r.questions) || !Array.isArray(r.choiceGroups) ||
+      !inv || !Array.isArray(inv.questions) || !Array.isArray(inv.choiceGroups) ||
+      inv.questions.some(q=>!q || typeof q.number!=="string") || inv.choiceGroups.some(g=>!g || typeof g.id!=="string") ||
+      r.questions.some(q=>!q || typeof q.number!=="string") || r.choiceGroups.some(g=>!g || typeof g.id!=="string") ||
       typeof inv.coverageIncomplete !== "boolean" || typeof inv.scopeEvidence !== "string" || !inv.scopeEvidence.trim())
     return "Independent printed question inventory or assessment scope is missing.";
   if (inv.printedPaperTotal != null && (!Number.isFinite(inv.printedPaperTotal) || inv.printedPaperTotal < 0 || inv.printedPaperTotal > 1000))
@@ -207,6 +210,9 @@ function coverageProblem(r) {
     return "Separate assessment exceeds the printed maximum.";
   if (inv.printedPaperTotal != null && r.printedDescriptiveTotal !== inv.printedPaperTotal - inv.separateMarks)
     return "Written examination maximum does not match the independently read printed maximum.";
+  if (inv.printedPaperTotal == null && inv.printedDescriptiveTotal != null &&
+      (!Number.isFinite(inv.printedDescriptiveTotal) || inv.printedDescriptiveTotal < 0 || inv.printedDescriptiveTotal > 1000 || r.printedDescriptiveTotal !== inv.printedDescriptiveTotal))
+    return "Written maximum differs from the independently read section total.";
   if (inv.coverageIncomplete && !r.coverageIncomplete) return "An incomplete paper inventory cannot produce a final score.";
   if (inv.questions.length !== r.questions.length || inv.choiceGroups.length !== r.choiceGroups.length)
     return "Rubric coverage differs from the printed question inventory.";

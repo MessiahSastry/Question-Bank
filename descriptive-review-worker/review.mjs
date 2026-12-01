@@ -65,7 +65,10 @@ export function rubricProblem(r) {
 }
 function coverageProblem(r) {
   const inv = r?.inventory;
-  if (!inv || !Array.isArray(inv.questions) || !Array.isArray(inv.choiceGroups) ||
+  if (!r || !Array.isArray(r.questions) || !Array.isArray(r.choiceGroups) ||
+      !inv || !Array.isArray(inv.questions) || !Array.isArray(inv.choiceGroups) ||
+      inv.questions.some(q=>!q || typeof q.number!=="string") || inv.choiceGroups.some(g=>!g || typeof g.id!=="string") ||
+      r.questions.some(q=>!q || typeof q.number!=="string") || r.choiceGroups.some(g=>!g || typeof g.id!=="string") ||
       typeof inv.coverageIncomplete !== "boolean" || typeof inv.scopeEvidence !== "string" || !inv.scopeEvidence.trim())
     return "Independent printed question inventory or assessment scope is missing.";
   if (inv.printedPaperTotal != null && (!Number.isFinite(inv.printedPaperTotal) || inv.printedPaperTotal < 0 || inv.printedPaperTotal > 1000))
@@ -77,6 +80,9 @@ function coverageProblem(r) {
     return "Separate assessment exceeds the printed maximum.";
   if (inv.printedPaperTotal != null && r.printedDescriptiveTotal !== inv.printedPaperTotal - inv.separateMarks)
     return "Written examination maximum does not match the independently read printed maximum.";
+  if (inv.printedPaperTotal == null && inv.printedDescriptiveTotal != null &&
+      (!Number.isFinite(inv.printedDescriptiveTotal) || inv.printedDescriptiveTotal < 0 || inv.printedDescriptiveTotal > 1000 || r.printedDescriptiveTotal !== inv.printedDescriptiveTotal))
+    return "Written maximum differs from the independently read section total.";
   if (inv.coverageIncomplete && !r.coverageIncomplete) return "An incomplete paper inventory cannot produce a final score.";
   if (inv.questions.length !== r.questions.length || inv.choiceGroups.length !== r.choiceGroups.length)
     return "Rubric coverage differs from the printed question inventory.";
@@ -102,7 +108,8 @@ function coverageProblem(r) {
 }
 
 function inventoryRubric(inv) {
-  if (!inv || !Array.isArray(inv.questions) || !Array.isArray(inv.choiceGroups)) return null;
+  if (!inv || !Array.isArray(inv.questions) || !Array.isArray(inv.choiceGroups) ||
+      inv.questions.some(q=>!q || !Number.isFinite(q.maxMarks)) || inv.choiceGroups.some(g=>!g || !Number.isInteger(g.requiredCount))) return null;
   const maxTotal = inv.questions.filter(q=>!q.choiceGroup).reduce((n,q)=>n+q.maxMarks,0) +
     inv.choiceGroups.reduce((n,g)=>n+inv.questions.filter(q=>q.choiceGroup===g.id).map(q=>q.maxMarks).sort((a,b)=>b-a).slice(0,g.requiredCount).reduce((a,b)=>a+b,0),0);
   return {maxTotal,choiceGroups:inv.choiceGroups,questions:inv.questions.map(q=>({...q,question:"Question "+q.number+" — original wording requires verification.",criteria:"Manual verification required.",requiresManual:true})),
@@ -175,7 +182,7 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   const run = async content => (await inference(await accessToken(), model, SYSTEM, content)).value;
   const context = academicContext(job);
   let rubric = job.paper.visualRubricV4?.version === REVIEW_METHODOLOGY ? job.paper.visualRubricV4.rubric : null;
-  if (rubric && (rubricProblem(rubric) || coverageProblem(rubric))) rubric = null;
+  if (rubric && (rubricProblem(rubric) || coverageProblem(rubric) || rubric.coverageIncomplete || rubric.questions.some(q=>q.requiresManual))) rubric = null;
   if (!rubric) {
     progress("Preparing subject-specific marking criteria");
     const pdf = await call("/worker/jobs/" + job.id + "/file", {claim:job.claim,paper:true}, true);

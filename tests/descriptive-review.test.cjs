@@ -866,3 +866,18 @@ test(
     assert.equal((await r.json()).error, "LIMIT_FILE_SIZE");
   },
 );
+
+test("v4 backend rejects shortened written-paper rubrics and keeps unreadable known questions unscored", () => {
+  const options={allowIncomplete:true,requireInventory:true};
+  const inventory={printedPaperTotal:12,separateMarks:0,scopeEvidence:"Answer all questions in the answer booklet",coverageIncomplete:false,printedCount:2,choiceGroups:[],questions:[{number:"1",maxMarks:4,choiceGroup:null},{number:"2",maxMarks:8,choiceGroup:null,unreadable:true}]};
+  const full={...rubric,printedDescriptiveTotal:12,inventory,coverageIncomplete:false,questions:[rubric.questions[0],{...rubric.questions[1],requiresManual:true}]};
+  assert.throws(()=>C.validateRubric({...full,maxTotal:4,questions:full.questions.slice(0,1)},options),/coverage differs/);
+  assert.throws(()=>C.validateRubric({...full,printedDescriptiveTotal:4},options),/maximum/);
+  const verified=C.validateRubric(full,options);
+  const assessed=C.validateReport(report,verified,1);
+  assert.equal(assessed.maxTotal,12);
+  assert.equal(assessed.questions.length,2);
+  assert.equal(assessed.questions[1].aiMarks,null);
+  assert.equal(assessed.aiTotal,null);
+  assert.equal(assessed.aiSubtotal,3);
+});
