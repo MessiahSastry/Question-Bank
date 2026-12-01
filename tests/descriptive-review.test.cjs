@@ -915,3 +915,11 @@ test("backend validates English main-question count independently of subpart row
     assert(partial.provisional);
   }
 });
+
+test("printed exam maximum remains separate from assessed subset in adaptive reports",()=>{
+ const r={maxTotal:4,questions:[rubric.questions[0]],choiceGroups:[],coverageIncomplete:true,printedDescriptiveTotal:12,paperIssues:["Other questions require verification."]};
+ const inventory={printedPaperTotal:12,printedDescriptiveTotal:12,separateMarks:0,scopeEvidence:"All written",coverageIncomplete:true,paperIssues:r.paperIssues,questions:r.questions.map(({number,maxMarks,choiceGroup})=>({number,maxMarks,choiceGroup})),choiceGroups:[]};
+ const verified=C.validateRubric({...r,inventory},{allowIncomplete:true,requireInventory:true});
+ const result=C.validateReport({...report,questions:report.questions.slice(0,1)},verified,1);
+ assert.equal(result.printedPaperTotal,12);assert.equal(result.assessedMaximum,4);assert.equal(result.aiTotal,null);
+});

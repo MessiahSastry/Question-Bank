@@ -407,6 +407,7 @@ function validateReport(raw, rubric, pageCount) {
   return {
     questions,
     maxTotal: rubric.maxTotal,
+    ...(rubric.inventory ? {printedPaperTotal:rubric.inventory.printedPaperTotal??null,printedWrittenMaximum:rubric.printedDescriptiveTotal??null,assessedMaximum:rubric.maxTotal} : {}),
     aiSubtotal: sum("aiMarks"),
     aiTotal: provisional ? null : sum("aiMarks"),
     teacherSubtotal: sum("teacherMarks"),

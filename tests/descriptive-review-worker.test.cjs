@@ -195,7 +195,7 @@ test("direct visual teacher marking uses original images for grading and moderat
   for(const subject of ["MATHEMATICS","PHYSICS","CHEMISTRY","BIOLOGY","ENGLISH","TELUGU","HINDI","SOCIAL STUDIES"])assert(requests[2].content[0].text.includes(subject));
   assert.equal(outputs.length,0);
   requests.length=0; outputs.push({questions:[{...initial.questions[0],aiMarks:4,needsVerification:false}]});
-  job.paper.visualRubricV4={version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)};
+  job.paper.visualRubricV5={version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)};
   const full=await reviewJob(args);
   assert.equal(full.questions[0].aiMarks,4);
   assert.equal(requests.length,1,"Confident full-credit paper uses cached rubric and one visual grading call");
@@ -219,7 +219,9 @@ test("rubric recovery reopens original PDF and returns a provisional report rath
   assert.match(partial.summary,/verified subset only/);
   assert.equal(partial.questions[0].aiMarks,4);
   requests=[];outputs=[bad,bad];
-  await assert.rejects(reviewJob(args),/Question-paper coverage could not be verified/);
+  const unavailable=await reviewJob(args);
+  assert.equal(unavailable.questions.length,0);
+  assert.match(unavailable.summary,/not a zero score/);
   assert.equal(requests.length,2);
 });
 test("invalid OR selections are recovered visually or withheld in a provisional report", async () => {
@@ -228,7 +230,7 @@ test("invalid OR selections are recovered visually or withheld in a provisional 
   const record=(number,aiMarks,counted=true)=>({number,aiMarks,counted,pages:[1],reason:"Visible work",evidence:"Evidence",mappingStatus:"numbered",matchBasis:"Visible numbered answer"});
   const initial={questions:[record("1",2),record("2a",4),record("2b",3)]};
   let outputs=[initial,{questions:[record("2a",4,true),record("2b",3,false)]}], requests=[];
-  const args={job:{id:"j",claim:"c",paper:{visualRubricV4:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV5:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
   const recovered=await reviewJob(args);
   assert.equal(recovered.questions.filter(q=>q.counted).length,2);
   assert.match(recovered.summary,/6 \/ 6/);
@@ -248,7 +250,7 @@ test("unnumbered and reordered graph answers are assessed by content; uncertain 
   const missed={number:"33a",aiMarks:0,counted:true,pages:[],reason:"Not located",evidence:"",mappingStatus:"unattempted",matchBasis:"No number found",allPagesChecked:true,unmatchedWorkChecked:false};
   const identified={...missed,aiMarks:7,pages:[1,2],reason:"Correct equations and graph; one error",mappingStatus:"content_matched",numberingIssue:"missing",matchBasis:"Both exact equations and intersection appear on pages 1 and 2"};
   let outputs=[{questions:[numbered,missed]},{questions:[numbered,identified]}],requests=[];
-  const args={job:{id:"j",claim:"c",paper:{visualRubricV4:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"},{type:"image/jpeg"},{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV5:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"},{type:"image/jpeg"},{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
   const result=await reviewJob(args);
   assert.equal(result.questions[1].aiMarks,7);
   assert.match(result.questions[1].reason,/No marks deducted for numbering alone/);
@@ -329,4 +331,18 @@ test("count-only discrepancy persists in a provisional report instead of stoppin
   assert.match(report.summary,/Provisional/);
   assert.equal(saved.maxTotal,100);
   assert.equal(outputs.length,0);
+});
+
+test("adaptive recovery retains independent questions across ambiguous choice rules", async () => {
+  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+  const row=(number,maxMarks,choiceGroup=null)=>({number,maxMarks,choiceGroup,question:"Question "+number,criteria:"Verified"});
+  const q=row("Section I: 1",2), x=row("Section II: 1(a)",8,"choice"), y=row("Section II: 1(b)",8,"choice");
+  const inv={printedPaperTotal:10,printedDescriptiveTotal:10,separateMarks:0,printedCount:null,scopeEvidence:"Answer in booklet",coverageIncomplete:false,paperIssues:[],questions:[q,x,y],choiceGroups:[{id:"choice",requiredCount:3}]};
+  const subset={maxTotal:2,questions:[q],choiceGroups:[],coverageIncomplete:true,paperIssues:["Choice instructions unclear."]};
+  const grade={questions:[{number:q.number,counted:true,aiMarks:2,pages:[1],reason:"Correct",evidence:"Visible",mappingStatus:"numbered",matchBasis:"Visible numbered answer"}]};
+  let saved;const outputs=[inv,inv,subset,grade];
+  const result=await reviewJob({job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"):({rubric:saved=b.rubric,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
+  assert.equal(saved.maxTotal,2);assert.equal(saved.printedDescriptiveTotal,10);assert(saved.coverageIncomplete);
+  assert.equal(result.questions[0].aiMarks,2);assert.match(result.summary,/Provisional/);
+  assert(saved.paperIssues.some(s=>s.includes("excluded")));assert.equal(outputs.length,0);
 });

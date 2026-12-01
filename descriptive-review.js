@@ -1008,8 +1008,9 @@
       '<div class="totals"><strong>' + (r.assessmentUnavailable ? "Assessment unavailable — no verified marks" :
         (r.coverageIncomplete ? "Provisional assessed-question subtotal: " : r.provisional ? "Review provisional subtotal: " : "Review total: ") +
         esc(r.aiTotal ?? r.aiSubtotal) + " / " + esc(r.maxTotal)) + "</strong>" +
-        (r.coverageIncomplete ? "<p>The examination maximum or question coverage could not be verified. This is not a final examination score." +
-          (r.printedDescriptiveTotal != null ? " Printed descriptive total: " + esc(r.printedDescriptiveTotal) + "." : "") + "</p>"
+        (r.printedPaperTotal != null ? "<p>Printed examination maximum: <strong>" + esc(r.printedPaperTotal) + "</strong>" + (r.printedWrittenMaximum != null && r.printedWrittenMaximum !== r.printedPaperTotal ? " · Written-assessment maximum: " + esc(r.printedWrittenMaximum) : "") + "</p>" : "") +
+        (r.coverageIncomplete ? "<p>Assessed-question maximum: " + esc(r.maxTotal) + ". The examination maximum or question coverage requires verification. This is not a final examination score." +
+          (r.printedPaperTotal == null && r.printedDescriptiveTotal != null ? " Printed written-assessment maximum: " + esc(r.printedDescriptiveTotal) + "." : "") + "</p>"
           : r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : "") + "</div>",
       r.coverageIncomplete ? '<h3>Question-paper discrepancies — verification required</h3>' + list(r.paperIssues) : "",
       "<p>" + esc(aiNarrative(r.summary)) + "</p><h3>Question-wise assessment</h3>",
