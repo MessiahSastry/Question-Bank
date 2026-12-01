@@ -193,7 +193,48 @@ function strings(a) {
     fail("AI returned invalid observations.");
   return a;
 }
-function validateRubric(raw, { allowIncomplete = false } = {}) {
+function coverageProblem(r) {
+  const inv = r?.inventory;
+  if (!inv || !Array.isArray(inv.questions) || !Array.isArray(inv.choiceGroups) ||
+      typeof inv.coverageIncomplete !== "boolean" || typeof inv.scopeEvidence !== "string" || !inv.scopeEvidence.trim())
+    return "Independent printed question inventory or assessment scope is missing.";
+  if (inv.printedPaperTotal != null && (!Number.isFinite(inv.printedPaperTotal) || inv.printedPaperTotal < 0 || inv.printedPaperTotal > 1000))
+    return "Invalid printed whole-paper maximum.";
+  if (!Number.isFinite(inv.separateMarks) || inv.separateMarks < 0 || inv.separateMarks > 1000 ||
+      (inv.separateMarks > 0 && (typeof inv.exclusionEvidence !== "string" || !inv.exclusionEvidence.trim())))
+    return "Separately assessed OMR/internal marks require explicit printed evidence.";
+  if (inv.printedPaperTotal != null && inv.separateMarks > inv.printedPaperTotal)
+    return "Separate assessment exceeds the printed maximum.";
+  if (inv.printedPaperTotal != null && r.printedDescriptiveTotal !== inv.printedPaperTotal - inv.separateMarks)
+    return "Written examination maximum does not match the independently read printed maximum.";
+  if (inv.coverageIncomplete && !r.coverageIncomplete) return "An incomplete paper inventory cannot produce a final score.";
+  if (inv.questions.length !== r.questions.length || inv.choiceGroups.length !== r.choiceGroups.length)
+    return "Rubric coverage differs from the printed question inventory.";
+  const rows = new Map(r.questions.map(q => [q.number, q]));
+  if (new Set(inv.questions.map(q => q.number)).size !== inv.questions.length)
+    return "Duplicate printed question in the inventory.";
+  for (const q of inv.questions) {
+    const row = rows.get(q.number);
+    if (!row || row.maxMarks !== q.maxMarks || (row.choiceGroup ?? null) !== (q.choiceGroup ?? null))
+      return "Missing question or different marks/choice for printed question " + q.number + ".";
+    if (q.unreadable === true && row.requiresManual !== true)
+      return "Unreadable question " + q.number + " must remain visible and unscored.";
+  }
+  for (const g of inv.choiceGroups)
+    if (!r.choiceGroups.some(x => x.id === g.id && x.requiredCount === g.requiredCount))
+      return "Choice rule differs from the independent inventory.";
+  if (!r.coverageIncomplete && inv.printedCount != null) {
+    const counted = r.questions.filter(q => !q.choiceGroup).length + r.choiceGroups.reduce((n,g) => n + g.requiredCount,0);
+    if (!Number.isInteger(inv.printedCount) || counted !== inv.printedCount)
+      return "Counted questions differ from the printed question count.";
+  }
+  return "";
+}
+function validateRubric(raw, { allowIncomplete = false, requireInventory = false } = {}) {
+  if (requireInventory) {
+    const problem = coverageProblem(raw);
+    if (problem) fail(problem);
+  }
   const incomplete = allowIncomplete && raw?.coverageIncomplete === true;
   if (
     !raw ||
@@ -233,6 +274,7 @@ function validateRubric(raw, { allowIncomplete = false } = {}) {
       choiceGroup,
       question: text(q.question, 10000),
       criteria: text(q.criteria, 12000),
+      ...(requireInventory && q.requiresManual === true ? {requiresManual:true} : {}),
     };
   });
   let computed = questions
@@ -258,6 +300,7 @@ function validateRubric(raw, { allowIncomplete = false } = {}) {
   if (incomplete && !paperIssues.some(x=>x.trim())) fail("A provisional marking scheme must explain its limitations.");
   return {
     ...(allowIncomplete ? {coverageIncomplete:incomplete,printedDescriptiveTotal,paperIssues} : {}),
+    ...(requireInventory ? {inventory:raw.inventory} : {}),
     maxTotal,
     questions,
     choiceGroups: groups,
@@ -280,7 +323,7 @@ function validateReport(raw, rubric, pageCount) {
     if (typeof q.counted !== "boolean" || (!expected.choiceGroup && !q.counted))
       fail("Invalid counted-question selection.");
     const aiMarks =
-        q.aiMarks === null ? null : number(q.aiMarks, expected.maxMarks),
+        expected.requiresManual || q.aiMarks === null ? null : number(q.aiMarks, expected.maxMarks),
       teacherMarks =
         q.teacherMarks === null
           ? null
@@ -297,7 +340,7 @@ function validateReport(raw, rubric, pageCount) {
       aiMarks,
       teacherMarks,
       pages: [...new Set(q.pages)],
-      reason: text(q.reason, 6000),
+      reason: expected.requiresManual ? text(("Question-paper content or marking criteria require manual verification. "+expected.criteria).slice(0,6000),6000) : text(q.reason, 6000),
       evidence: typeof q.evidence === "string" ? q.evidence.slice(0, 3000) : "",
     };
   });
