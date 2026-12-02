@@ -1134,6 +1134,16 @@
     const label=verificationLabels[question.verificationIssue]||"Verification pending";
     return '<p><strong>'+esc(label)+'</strong>'+(question.neededEvidence?'<br>'+esc(reviewText(question.neededEvidence)):'')+'</p>';
   }
+  function reportReferences(question) {
+    const hosts=new Set(["cse.ap.gov.in","samagrashiksha.ap.gov.in","scert.ap.gov.in","apscert.gov.in","scert.telangana.gov.in","ncert.nic.in","epathshala.nic.in","diksha.gov.in"]);
+    return (Array.isArray(question.referenceSources)?question.referenceSources:[]).slice(0,4).map(source=>{
+      let url;try{url=new URL(source.url);}catch{return "";}
+      if(url.protocol!=="https:"||url.username||url.password||url.port||!hosts.has(url.hostname.replace(/^www\./,""))||!Array.isArray(source.pages))return "";
+      const pages=source.pages.filter(n=>Number.isInteger(n)&&n>=1&&n<=800);if(!pages.length&&source.basis!=="online_reference_search")return "";
+      if(pages.length)url.hash="page="+pages[0];
+      return '<br><small>Reference: <a href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">'+esc(source.title)+'</a>'+(pages.length?' · PDF page(s) '+esc(pages.join(", ")):'')+(source.basis==="verified_reference_note"?' · verified source note':' · online reference')+'</small>';
+    }).join("");
+  }
   function reportMarkup(submission, r, interactive=true) {
     const c = submission.context;
     const counted=(r.questions || []).filter(q=>q.counted),
@@ -1170,7 +1180,7 @@
       "<thead><tr><th>Q.</th><th>Max.</th><th>Marks</th><th>Explanation and evidence</th></tr></thead><tbody>",
       (!r.questions.length ? '<tr><td colspan="4">No reliably identifiable questions. No assessment marks assigned.</td></tr>' : "") + r.questions.map((q) => "<tr><td>" + esc(q.number) + (q.counted ? "" : " (not counted)") +
         "</td><td>" + esc(q.maxMarks) + "</td><td>" + esc(q.aiMarks ?? "Unscored") + (q.reviewPending ? " (provisional)" : "") +
-        "</td><td>" + reportIssue(q) + esc(reviewText(q.reason)) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") +
+        "</td><td>" + reportIssue(q) + esc(reviewText(q.reason)) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") + reportReferences(q) +
         "<br><small>Page(s): " + esc(q.pages.join(", ") || "Not located") + "</small>" + (interactive && submission.id && q.pages.length ? '<br><button type="button" data-evidence-question="' + esc(q.number) + '">View answer</button>' : "") + "</td></tr>").join(""),
       "</tbody></table><h3>Student’s strengths</h3>", list(r.strengths),
       "<h3>Areas for improvement</h3>", list(r.improvements),

@@ -850,6 +850,16 @@ test("report validation keeps bounded evidence and revision feedback and rejects
  assert.equal(bounded.questions[1].verificationIssue,"verification_incomplete");
 });
 
+test("reference provenance survives saved criteria and reports while unsafe links are excluded",()=>{
+ const online={title:"Official SCERT reference",url:"https://scert.telangana.gov.in/PDF/publication/moduls/HIN_HB_X.pdf",pages:[],basis:"online_reference_search",verifiedAt:"2026-12-02"},note={...online,pages:[46],basis:"verified_reference_note"};
+ const criteria=C.validateRubric({...rubric,questions:rubric.questions.map((q,i)=>({...q,sourceReferences:i?[note]:[online,{...online,url:"javascript:alert(1)"},{...online,url:"https://ncert.nic.in.attacker.test/fake"}]}))});
+ assert.equal(criteria.questions[0].sourceReferences.length,1);assert.deepEqual(criteria.questions[0].sourceReferences[0].pages,[]);
+ const result=C.validateReport({...report,questions:report.questions.map(q=>({...q,referenceSources:[{...online,url:"https://ncert.nic.in/forged.pdf"}]}))},criteria,1);
+ assert.equal(result.questions[0].referenceSources[0].url,online.url,"Report links come from the independently verified criteria");
+ assert.deepEqual(result.questions[1].referenceSources[0].pages,[46]);
+ assert.equal(result.questions[1].referenceSources[0].basis,"verified_reference_note");
+});
+
 async function pendingFixture(t){
  const f=await appendFixture(t),crypto=require("node:crypto"),uuid=crypto.randomUUID(),token="test-worker-token",workerId="worker_"+uuid,credential="worker."+uuid+"."+token;
  const criteria=C.validateRubric(rubric),paperId=C.key("paper",f.original.context),current=structuredClone(f.original);

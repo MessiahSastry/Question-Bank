@@ -31,6 +31,10 @@ const report = {
       topic: "Condensation",
       creditSummary: "Correct change of state",
       nextStep: "Explain cooling",
+      referenceSources: [
+        {title:"Official lesson reference",url:"https://scert.telangana.gov.in/PDF/publication/moduls/HIN_HB_X.pdf",pages:[],basis:"online_reference_search"},
+        {title:"Unsafe reference",url:"javascript:alert(1)",pages:[],basis:"online_reference_search"}
+      ],
     },
   ],
   maxTotal: 4,
@@ -169,6 +173,8 @@ require("node:test")(
           assert(!el.textContent.includes("Teacher"));
           assert(el.classList.contains("pdf-export"));
           assert(!el.closest("dialog"));
+          assert(el.querySelector('a[href="https://scert.telangana.gov.in/PDF/publication/moduls/HIN_HB_X.pdf"]'),"Source links are retained in the PDF handoff");
+          assert(!el.textContent.includes("Unsafe reference"));
           assert.equal(el.querySelectorAll("[data-evidence-question]").length,0,"Interactive source-image buttons are excluded from PDF exports");
           return this;
         },
@@ -416,6 +422,8 @@ require("node:test")(
       assert(!$("reportContent").textContent.includes("Teacher"));
       assert(!$("reportContent").textContent.includes("Correction review"));
       assert($("reportContent").textContent.includes("earlier question paper"));
+      assert($("reportContent").textContent.includes("Official lesson reference"));
+      assert(!$("reportContent").textContent.includes("Unsafe reference"));
       $("reportDialog").close();
       const originalReport=rows[0].report;
       rows[0].report={...originalReport,rubricVersion:"visual-teacher-v9",maxTotal:70,aiTotal:null,aiSubtotal:53,provisional:true,questions:[

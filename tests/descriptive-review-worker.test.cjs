@@ -620,3 +620,66 @@ test("pending recheck follows chained assignment conflicts and reopens the compl
  assert.deepEqual(result.reviewedQuestions,["5","6a","6b","9"],"A conflict can reopen retained answers, including their alternatives");
  assert.equal(outputs.length,0);
 });
+
+test("online reference search uses the existing plan route and retains only sources actually returned by web search",async()=>{
+ const {searchOfficialReferences,REFERENCE_DOMAINS}=await import("../descriptive-review-worker/review.mjs");
+ const ref={number:"11",url:"https://scert.telangana.gov.in/PDF/publication/moduls/HIN_HB_X.pdf#page=46",title:"SCERT Hindi handbook",fact:"Raju's achievement is the gift",matchExplanation:"Same story"},text=JSON.stringify({references:[ref]});let sent;
+ const terminal={output:[{type:"web_search_call",status:"completed",action:{type:"search",sources:[{url:ref.url},{url:"https://scert.telangana.gov.in.attacker.test/fake"}]}},{type:"message",content:[{type:"output_text",text,annotations:[{type:"url_citation",url:ref.url,title:ref.title}]}]}]};
+ const result=await searchOfficialReferences("test-token","selected-model",[{type:"input_text",text:"Public question about Raju"}],{fetcher:async(url,options)=>{
+  assert.equal(url,"https://api.openai.com/v1/responses");assert.equal(options.headers.Authorization,"Bearer test-token");sent=JSON.parse(options.body);
+  return new Response('data: '+JSON.stringify({type:"response.output_text.delta",delta:text})+'\r\n\r\ndata: '+JSON.stringify({type:"response.completed",response:terminal})+'\r\n\r\n');
+ }});
+ assert.equal(sent.model,"selected-model");assert.equal(sent.store,false);assert.equal(sent.stream,true);
+ assert.deepEqual(sent.tools,[{type:"web_search",filters:{allowed_domains:REFERENCE_DOMAINS}}]);
+ assert.deepEqual(sent.include,["web_search_call.action.sources"]);
+ assert.equal(result.searchUsed,true);assert.equal(result.sources.length,1);assert.equal(result.sources[0].url,ref.url);
+ assert.deepEqual(result.value.references,[ref]);
+ await assert.rejects(()=>searchOfficialReferences("t","m",[],{fetcher:async()=>Response.json({error:{code:"tool_not_allowed"}},{status:403})}),/tool_not_allowed/);
+});
+
+test("reference lookup binds facts to consulted official URLs and reuses matching cached references",async t=>{
+ const {createReferenceLookup}=await import("../descriptive-review-worker/review.mjs"),fs=require("node:fs/promises"),path=require("node:path"),cacheDir=await fs.mkdtemp(path.join(require("node:os").tmpdir(),"review-ref-"));t.after(()=>fs.rm(cacheDir,{recursive:true,force:true}));
+ let searches=0;const url="https://ncert.nic.in/textbook/pdf/jemh101.pdf";
+ const search=async content=>{searches++;assert(!JSON.stringify(content).includes("PRIVATE_STUDENT"));return {searchUsed:true,sources:[{url,title:"NCERT Mathematics"}],value:{references:[{number:"1",url,title:"Ignored model title",fact:"The relevant mathematical fact",matchExplanation:"Matches the actual question"},{number:"1",url:"https://ncert.nic.in/imagined.pdf",fact:"Invented reference",matchExplanation:"No source was consulted"}]}};};
+ const args={context:{className:"10th Class",subject:"Mathematics",board:"CBSE",studentName:"PRIVATE_STUDENT"},questions:[{number:"1",question:"Explain the stated property",criteria:"Verify its premise"}]};
+ const first=await createReferenceLookup({search,cacheDir})(args);
+ assert.equal(first.sources.length,1);assert.equal(first.sources[0].basis,"online_reference_search");assert.deepEqual(first.sources[0].pages,[]);assert.equal(first.sources[0].title,"NCERT Mathematics");
+ const second=await createReferenceLookup({search,cacheDir})(args);assert.equal(searches,1);assert.equal(second.sources[0].url,url);
+ const changed=await createReferenceLookup({search:async()=>{searches++;return {searchUsed:true,sources:[],value:{references:[]}}},cacheDir})({...args,context:{...args.context,className:"9th Class"}});
+ assert.equal(searches,2);assert.equal(changed.sources.length,0,"A different class cannot reuse the earlier fact cache");
+ const files=await fs.readdir(cacheDir),file=path.join(cacheDir,files.find(name=>name.endsWith(".json"))),saved=JSON.parse(await fs.readFile(file,"utf8"));saved.sources[0].url="http://127.0.0.1/private";await fs.writeFile(file,JSON.stringify(saved));
+ await createReferenceLookup({search,cacheDir})(args);assert.equal(searches,3,"Invalid cached source URLs are rejected");
+});
+
+test("search refusal preserves a scoped verified lesson note without claiming a fresh download",async t=>{
+ const {createReferenceLookup,verifiedLessonNotes}=await import("../descriptive-review-worker/review.mjs"),fs=require("node:fs/promises"),path=require("node:path"),cacheDir=await fs.mkdtemp(path.join(require("node:os").tmpdir(),"review-ref-"));t.after(()=>fs.rm(cacheDir,{recursive:true,force:true}));
+ const context={className:"10th Class",subject:"Hindi"},questions=[{number:"11-आ",question:"राजू ने अपने पुराने स्कूल को किस तरह का उपहार समर्पित किया?",criteria:"Gift identity is uncertain"}];let calls=0;
+ const lookup=createReferenceLookup({cacheDir,search:async()=>{calls++;throw Error("Online reference search http_403: account policy");}}),found=await lookup({context,questions});
+ assert.equal(calls,1);assert.equal(found.sources.length,1);assert.equal(found.sources[0].basis,"verified_reference_note");assert.deepEqual(found.sources[0].questionNumbers,["11-आ"]);assert.match(found.content[0].text,/do not claim this run downloaded/);
+ assert.match(found.issues[0],/account policy/);
+ const other=await lookup({context,questions:[{number:"4",question:"Explain another author",criteria:"Uncertain fact"}]});assert.equal(other.sources.length,0);assert.equal(calls,1,"An account restriction is not retried for each question in the same run");
+ assert.equal(verifiedLessonNotes({...context,className:"9th Class"},questions).length,0);
+ assert.equal(verifiedLessonNotes({...context,subject:"Mathematics"},questions).length,0);
+ const fake=await createReferenceLookup({cacheDir,search:async()=>({searchUsed:false,sources:[{url:found.sources[0].url}],value:{references:[]}})})({context,questions:[{number:"4",question:"Explain another author",criteria:"Uncertain fact"}]});assert.equal(fake.sources.length,0);assert.match(fake.issues[0],/No completed online reference search/);
+});
+
+test("a searched lesson fact unblocks independent marking without forcing full credit or regrading confirmed answers",async t=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs"),fs=require("node:fs/promises"),path=require("node:path"),cacheDir=await fs.mkdtemp(path.join(require("node:os").tmpdir(),"review-ref-"));t.after(()=>fs.rm(cacheDir,{recursive:true,force:true}));
+ const rubric=cachedRubric({maxTotal:12,choiceGroups:[],questions:[{number:"11-आ",maxMarks:4,choiceGroup:null,question:"राजू ने अपने पुराने स्कूल को किस तरह का उपहार समर्पित किया?",criteria:"The kind of gift requires verification",requiresManual:true},{number:"12-अ",maxMarks:8,choiceGroup:null,question:"Explain a separate concept",criteria:"Eight correct points"}]});
+ const record=(number,aiMarks)=>({number,counted:true,aiMarks,pages:[number==="11-आ"?7:8],reason:"Visible content",evidence:"Distinct written response",mappingStatus:"numbered",matchBasis:"Number and content match",needsVerification:false});
+ const url="https://scert.telangana.gov.in/PDF/publication/moduls/HIN_HB_X.pdf#page=46",requests=[],outputs=[{questions:[record("11-आ",4),record("12-अ",8)]},{questions:[{...rubric.questions[0],criteria:"Credit the first-rank achievement as the symbolic gift; assess the explanation and school context proportionately",requiresManual:false,verificationStatus:"verified",verificationEvidence:"The matching story establishes that the successful result itself is the gift",verificationPages:[1],sourceMatch:"confirmed",verificationReferences:[{id:"reference-1",pages:[46]}]}]},{questions:[{...record("11-आ",3),reason:"Correct achievement credited; some required explanatory context is missing"}]}];let saved,searches=0;
+ const result=await reviewJob({job:{id:"j",claim:"c",context:{className:"10th Class",subject:"Hindi",studentName:"PRIVATE_STUDENT"},paper:{visualRubricV9:{version:REVIEW_METHODOLOGY,rubric}},pages:Array(8).fill({type:"image/jpeg"})},call:async(route,body)=>{if(route.endsWith("/file"))return Buffer.from("image");saved=body.rubric;return {rubric:saved,rubricVersion:REVIEW_METHODOLOGY};},accessToken:async()=>"t",model:"m",renderPaper:mockPaperRender,referenceCacheDir:cacheDir,referenceSearch:async(token,model,content)=>{searches++;assert.equal(token,"t");assert.equal(model,"m");assert(!JSON.stringify(content).includes("PRIVATE_STUDENT"));return {searchUsed:true,sources:[{url,title:"SCERT Hindi handbook"}],value:{references:[{number:"11-आ",url,fact:"Raju's first-rank result is the gift to his old school",matchExplanation:"The same story and character in this exact question"}]}};},inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}});
+ assert.equal(searches,1);assert.equal(requests.length,3);assert.equal(outputs.length,0);
+ assert.equal(saved.questions[0].requiresManual,false);assert.equal(saved.questions[0].sourceReferences[0].url,url);
+ assert.deepEqual(result.questions.map(q=>q.aiMarks),[3,8]);assert.equal(result.questions[0].referenceSources[0].basis,"online_reference_search");
+ assert(requests[1].some(item=>item.type==="input_image"));assert(requests[1].some(item=>item.type==="input_text"&&item.text.includes("CONSULTED ONLINE REFERENCE")));
+ assert(requests[2][0].text.includes('exact target question IDs only: ["11-आ"]'));
+});
+
+test("an invented reference page cannot clear a factual marking blocker",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ const rubric=cachedRubric({maxTotal:4,choiceGroups:[],questions:[{number:"4",maxMarks:4,choiceGroup:null,question:"Name a poet",criteria:"Poet identity uncertain",requiresManual:true}]}),answer={number:"4",counted:true,aiMarks:4,pages:[1],reason:"A poet name is visible",evidence:"Visible name",mappingStatus:"numbered",matchBasis:"Number and content match"};
+ const outputs=[{questions:[answer]},{questions:[{...rubric.questions[0],requiresManual:false,criteria:"Credit the name",verificationStatus:"verified",verificationEvidence:"Claimed verification",verificationPages:[1],sourceMatch:"confirmed",verificationReferences:[{id:"reference-1",pages:[99]}]}]}];
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV9:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",renderPaper:mockPaperRender,referenceLookup:async()=>({sources:[{id:"reference-1",title:"Official handbook",url:"https://ncert.nic.in/textbook/pdf/book.pdf",pages:[2],basis:"online_reference_search",questionNumbers:["4"]}],content:[],issues:[]}),inference:async()=>({value:outputs.shift()})});
+ assert.equal(result.questions[0].aiMarks,null);assert.equal(result.questions[0].verificationIssue,"verification_incomplete");assert.match(result.questions[0].neededEvidence,/unavailable source or page/);assert.equal(outputs.length,0);
+});
