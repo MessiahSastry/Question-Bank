@@ -29,6 +29,14 @@ test("combined reports preserve deliberate student boundaries without blank page
   const pages = planPages(300, 100, [{ start: 40, end: 60 }], [0, 150, 150, 300]);
   assert.deepEqual(pages, [{ start: 0, end: 100 }, { start: 100, end: 150 }, { start: 150, end: 250 }, { start: 250, end: 300 }]);
 });
+test("a deliberate page break inside a line moves before that line without a tiny extra page", () => {
+  assert.deepEqual(planPages(240, 100, [{ start: 140, end: 160 }], [150]),
+    [{ start: 0, end: 100 }, { start: 100, end: 140 }, { start: 140, end: 240 }]);
+});
+test("the last line's safety padding never creates an empty final page", () => {
+  assert.deepEqual(planPages(200, 100, [{ start: 190, end: 202 }]),
+    [{ start: 0, end: 100 }, { start: 100, end: 200 }]);
+});
 test("overlapping inline text and label ranges are treated as one protected unit", () => {
   const ranges = [{ start: 70, end: 95 }, { start: 90, end: 115 }, { start: 110, end: 130 }];
   const pages = planPages(180, 100, ranges);
