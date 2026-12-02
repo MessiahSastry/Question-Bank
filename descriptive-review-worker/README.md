@@ -4,10 +4,13 @@ This companion connects your own ChatGPT plan to the Campus Connect review queue
 
 ## First setup
 
-1. Install Node.js **22 or newer** on the school laptop/desktop and obtain this repository.
+1. Install Node.js **22 or newer** and Python **3.10 or newer** on the school laptop/desktop and obtain this repository. The visual question-paper renderer requires Python PDFium and Pillow.
 2. In the repository folder, run:
 
    ```sh
+   python -m venv descriptive-review-worker/.paper-render-env
+   # Windows: descriptive-review-worker\\.paper-render-env\\Scripts\\python.exe -m pip install -r descriptive-review-worker/requirements-render.txt
+   # macOS/Linux: descriptive-review-worker/.paper-render-env/bin/python -m pip install -r descriptive-review-worker/requirements-render.txt
    npm --prefix descriptive-review-worker install
    npm --prefix descriptive-review-worker start
    ```
@@ -18,7 +21,7 @@ This companion connects your own ChatGPT plan to the Campus Connect review queue
 
 ## One-time update for existing Windows installations
 
-After the current review finishes, stop the running program with **Ctrl+C**. Download **update-review-worker.cmd** from the repository into your existing **Question-Bank-main** folder and run it there. It stages and syntax-checks the updated `worker.mjs` and `review.mjs`, copies them into `descriptive-review-worker`, and starts the same program. It does not modify the protected credential file or require a new school pairing. Older workers still support their default model, but this update is required to publish selectable models to the school page.
+After the current review finishes, stop the running program with **Ctrl+C**. Download **update-review-worker.cmd** from the repository into your existing **Question-Bank-main** folder and run it there. It stages the worker, visual PDF renderer and pinned rendering requirements, installs the dependencies into a local virtual environment, syntax-checks the JavaScript files, copies the files into `descriptive-review-worker`, and starts the same program. The renderer produces lossless PNG page images at up to 220 DPI (maximum 3200 pixels on the longer edge); every page is required. It refuses documents over 60 pages, 40 MiB input or 32 MiB rendered PNG data rather than truncating them. No OCR or text extraction is used for question-paper analysis. Visual criteria use a new cache version. If every counted question is unscored, the report is labelled unavailable, not zero. It does not modify the protected credential file or require a new school pairing. Older workers still support their default model, but this update is required to publish selectable models to the school page.
 
 The worker publishes only the account’s available model IDs/names and default model. It refreshes the list while idle and before each review, validates the requested model again, and pins that model for every inference call in the job. A retired/unavailable requested model interrupts the review with a clear message instead of substituting another model. Reports contain only AI marks; teacher annotations and marks are ignored by the new review pipeline.
 

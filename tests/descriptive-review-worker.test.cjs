@@ -158,6 +158,7 @@ test("ChatGPT callback verifies signature, audience, nonce, identity and granted
     global.fetch = oldFetch;
   }
 });
+const mockPaperRender=async()=>({pageCount:2,pages:[1,2].map(page=>({page,width:1820,height:2573,png:"iVBORw0KGgo="}))});
 function inventoryFor(rubric, extra={}) {
   return {printedPaperTotal:rubric.maxTotal,printedDescriptiveTotal:rubric.maxTotal,printedCount:null,separateMarks:0,exclusionEvidence:"",scopeEvidence:"All questions are written in the answer booklet.",coverageIncomplete:false,paperIssues:[],choiceGroups:rubric.choiceGroups,questions:rubric.questions.map(({number,maxMarks,choiceGroup})=>({number,maxMarks,choiceGroup,unreadable:false})),...extra};
 }
@@ -178,7 +179,7 @@ test("direct visual teacher marking uses original images for grading and moderat
   };
   const job={id:"test",claim:"claim",context:{className:"7th Class",subject:"Mathematics",examName:"SA1"},paper:{rubric:{...rubric,maxTotal:99}},pages:[{type:"image/jpeg"}]};
   const args={job,call,accessToken:async()=>"token",model:"test-model",inference};
-  const result=await reviewJob(args);
+  const result=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(result.questions[0].aiMarks,3);
   assert.equal(result.questions[0].teacherMarks,null);
   assert.equal(result.rubricVersion,REVIEW_METHODOLOGY);
@@ -186,7 +187,10 @@ test("direct visual teacher marking uses original images for grading and moderat
   assert.deepEqual(result.paperReview,["Clear question"]);
   assert.equal(requests.length,4);
   assert(requests.every(r=>r.model==="test-model"));
-  assert.equal(requests[0].content[1].type,"input_file");
+  assert.equal(requests[0].content.filter(x=>x.type==="input_image").length,2);
+  assert(requests[0].content.some(x=>x.type==="input_text"&&x.text.includes("ORIGINAL QUESTION PAPER — page 2 of 2")));
+  assert(requests[1].content.filter(x=>x.type==="input_image").length===2);
+  assert(!requests.some(r=>r.content.some(x=>x.type==="input_file")));
   for(const request of requests.slice(2)){
     assert(request.content.some(x=>x.type==="input_image"));
     assert(request.content.some(x=>x.type==="input_text"&&x.text.includes("Original answer-script page 1")));
@@ -195,13 +199,13 @@ test("direct visual teacher marking uses original images for grading and moderat
   for(const subject of ["MATHEMATICS","PHYSICS","CHEMISTRY","BIOLOGY","ENGLISH","TELUGU","HINDI","SOCIAL STUDIES"])assert(requests[2].content[0].text.includes(subject));
   assert.equal(outputs.length,0);
   requests.length=0; outputs.push({questions:[{...initial.questions[0],aiMarks:4,needsVerification:false}]});
-  job.paper.visualRubricV5={version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)};
-  const full=await reviewJob(args);
+  job.paper.visualRubricV6={version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)};
+  const full=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(full.questions[0].aiMarks,4);
   assert.equal(requests.length,1,"Confident full-credit paper uses cached rubric and one visual grading call");
   assert(requests[0].content.some(x=>x.type==="input_image"));
   outputs.push({questions:[{...initial.questions[0],aiMarks:null}]},{questions:[{...moderated.questions[0],aiMarks:null,reason:"Image unreadable"}]});
-  const provisional=await reviewJob(args);
+  const provisional=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(provisional.questions[0].aiMarks,null);
   assert.match(provisional.summary,/Manual verification required/);
 });
@@ -213,13 +217,13 @@ test("rubric recovery reopens original PDF and returns a provisional report rath
   const partialInventory=inventoryFor(base,{printedPaperTotal:10,printedDescriptiveTotal:10,coverageIncomplete:true,paperIssues:["Q2 marks unreadable"]});
   let outputs=[partialInventory,bad,subset,{questions:[{number:"1",counted:true,aiMarks:4,pages:[1],reason:"Four correct points",evidence:"Visible work",mappingStatus:"numbered",matchBasis:"Visible numbered answer"}]}],requests=[];
   const args={job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"):({rubric:b.rubric,rubricVersion:b.rubricVersion}),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
-  const partial=await reviewJob(args);
+  const partial=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(requests.length,4);
-  assert(requests[2].some(x=>x.type==="input_file"));
+  assert.equal(requests[2].filter(x=>x.type==="input_image").length,2);
   assert.match(partial.summary,/verified subset only/);
   assert.equal(partial.questions[0].aiMarks,4);
   requests=[];outputs=[bad,bad];
-  const unavailable=await reviewJob(args);
+  const unavailable=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(unavailable.questions.length,0);
   assert.match(unavailable.summary,/not a zero score/);
   assert.equal(requests.length,2);
@@ -230,13 +234,13 @@ test("invalid OR selections are recovered visually or withheld in a provisional 
   const record=(number,aiMarks,counted=true)=>({number,aiMarks,counted,pages:[1],reason:"Visible work",evidence:"Evidence",mappingStatus:"numbered",matchBasis:"Visible numbered answer"});
   const initial={questions:[record("1",2),record("2a",4),record("2b",3)]};
   let outputs=[initial,{questions:[record("2a",4,true),record("2b",3,false)]}], requests=[];
-  const args={job:{id:"j",claim:"c",paper:{visualRubricV5:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
-  const recovered=await reviewJob(args);
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV6:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const recovered=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(recovered.questions.filter(q=>q.counted).length,2);
   assert.match(recovered.summary,/6 \/ 6/);
   assert(requests[1].some(x=>x.type==="input_image"));
   outputs=[initial,{questions:[record("2a",4,true),record("2b",3,true)]}];
-  const unresolved=await reviewJob(args);
+  const unresolved=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(unresolved.questions[0].aiMarks,2);
   assert(unresolved.questions.slice(1).every(q=>q.aiMarks===null));
   assert.equal(unresolved.questions.filter(q=>q.counted).length,2);
@@ -250,19 +254,19 @@ test("unnumbered and reordered graph answers are assessed by content; uncertain 
   const missed={number:"33a",aiMarks:0,counted:true,pages:[],reason:"Not located",evidence:"",mappingStatus:"unattempted",matchBasis:"No number found",allPagesChecked:true,unmatchedWorkChecked:false};
   const identified={...missed,aiMarks:7,pages:[1,2],reason:"Correct equations and graph; one error",mappingStatus:"content_matched",numberingIssue:"missing",matchBasis:"Both exact equations and intersection appear on pages 1 and 2"};
   let outputs=[{questions:[numbered,missed]},{questions:[numbered,identified]}],requests=[];
-  const args={job:{id:"j",claim:"c",paper:{visualRubricV5:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"},{type:"image/jpeg"},{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
-  const result=await reviewJob(args);
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV6:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"},{type:"image/jpeg"},{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const result=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(result.questions[1].aiMarks,7);
   assert.match(result.questions[1].reason,/No marks deducted for numbering alone/);
   assert.deepEqual(result.questions[1].pages,[1,2]);
   assert(requests[1].filter(x=>x.type==="input_image").length===3);
   assert.match(requests[1][0].text,/do not assume/i);
   outputs=[{questions:[numbered,missed]},{questions:[numbered,missed]}];
-  const uncertain=await reviewJob(args);
+  const uncertain=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(uncertain.questions[1].aiMarks,null);
   assert.match(uncertain.summary,/Provisional subtotal: 2 \/ 10/);
   outputs=[{questions:[numbered,missed]},{questions:[numbered,{...missed,matchBasis:"All pages and unassigned work checked; no response matches",unmatchedWorkChecked:true}]}];
-  const absent=await reviewJob(args);
+  const absent=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(absent.questions[1].aiMarks,0);
 });
 test("review-model selection never silently substitutes an unavailable model", async () => {
@@ -282,7 +286,7 @@ test("full written paper inventory prevents silently dropping seven one-mark que
   const grade={questions:rows.map(q=>({number:q.number,counted:true,aiMarks:q.maxMarks,pages:[1],reason:"Correct visible answer",evidence:"Visible work",mappingStatus:"numbered",matchBasis:"Numbered answer"}))};
   const outputs=[inventoryFor(complete,{printedCount:33}),shortened,complete,grade], requests=[];
   let saved;
-  const report=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV3:{version:"visual-teacher-v3",rubric:shortened}},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}});
+  const report=await reviewJob({renderPaper:mockPaperRender,job:{id:"j",claim:"c",paper:{visualRubricV3:{version:"visual-teacher-v3",rubric:shortened}},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}});
   assert.equal(saved.maxTotal,100);
   assert.equal(report.questions.length,33);
   assert.match(report.summary,/100 \/ 100/);
@@ -312,7 +316,7 @@ test("English paper 37 main questions, 100 marks: grouped or split compulsory su
     const inv=inventoryFor(r,{printedCount:37,printedCountBasis:"main"});
     const grade={questions:r.questions.map(q=>({number:q.number,counted:!q.choiceGroup||q.number.endsWith("A"),aiMarks:q.maxMarks,pages:[1],reason:"All items correct",evidence:"Visible answer",mappingStatus:"numbered",matchBasis:"Visible answer"}))};
     const outputs=[inv,r,grade]; let saved;
-    const report=await reviewJob({job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
+    const report=await reviewJob({renderPaper:mockPaperRender,job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
     assert.equal(saved.maxTotal,100);
     assert.equal(saved.coverageIncomplete,false);
     assert.equal(report.questions.filter(q=>q.counted).reduce((n,q)=>n+q.aiMarks,0),100);
@@ -325,7 +329,7 @@ test("count-only discrepancy persists in a provisional report instead of stoppin
   const r=englishStructure(false),inv=inventoryFor(r,{printedCount:38,printedCountBasis:"main"});
   const grade={questions:r.questions.map(q=>({number:q.number,counted:!q.choiceGroup||q.number.endsWith("A"),aiMarks:q.maxMarks,pages:[1],reason:"All items correct",evidence:"Visible answer",mappingStatus:"numbered",matchBasis:"Visible answer"}))};
   const outputs=[inv,inv,r,grade];let saved;
-  const report=await reviewJob({job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
+  const report=await reviewJob({renderPaper:mockPaperRender,job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"): (saved=b.rubric,{rubric:saved,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
   assert(saved.coverageIncomplete);
   assert(saved.paperIssues.some(x=>x.includes("38")&&x.includes("37")));
   assert.match(report.summary,/Provisional/);
@@ -341,8 +345,16 @@ test("adaptive recovery retains independent questions across ambiguous choice ru
   const subset={maxTotal:2,questions:[q],choiceGroups:[],coverageIncomplete:true,paperIssues:["Choice instructions unclear."]};
   const grade={questions:[{number:q.number,counted:true,aiMarks:2,pages:[1],reason:"Correct",evidence:"Visible",mappingStatus:"numbered",matchBasis:"Visible numbered answer"}]};
   let saved;const outputs=[inv,inv,subset,grade];
-  const result=await reviewJob({job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"):({rubric:saved=b.rubric,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
+  const result=await reviewJob({renderPaper:mockPaperRender,job:{id:"j",claim:"c",paper:{},pages:[{type:"image/jpeg"}]},call:async(route,b)=>route.endsWith("/file")?Buffer.from("mock"):({rubric:saved=b.rubric,rubricVersion:REVIEW_METHODOLOGY}),accessToken:async()=>"",model:"m",inference:async()=>({value:outputs.shift()})});
   assert.equal(saved.maxTotal,2);assert.equal(saved.printedDescriptiveTotal,10);assert(saved.coverageIncomplete);
   assert.equal(result.questions[0].aiMarks,2);assert.match(result.summary,/Provisional/);
   assert(saved.paperIssues.some(s=>s.includes("excluded")));assert.equal(outputs.length,0);
+});
+
+test("visual paper evidence refuses omitted or reordered pages",async()=>{
+ const {paperImageEvidence}=await import("../descriptive-review-worker/review.mjs");
+ const valid=await mockPaperRender();
+ assert.equal(paperImageEvidence(valid).filter(x=>x.type==="input_image").length,2);
+ assert.throws(()=>paperImageEvidence({...valid,pages:valid.pages.slice(0,1)}),/coverage is incomplete/);
+ assert.throws(()=>paperImageEvidence({...valid,pages:[...valid.pages].reverse()}),/Invalid rendered/);
 });

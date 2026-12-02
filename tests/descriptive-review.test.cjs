@@ -923,3 +923,16 @@ test("printed exam maximum remains separate from assessed subset in adaptive rep
  const result=C.validateReport({...report,questions:report.questions.slice(0,1)},verified,1);
  assert.equal(result.printedPaperTotal,12);assert.equal(result.assessedMaximum,4);assert.equal(result.aiTotal,null);
 });
+
+test("all unscored answers are unavailable, while genuine assessed zero remains a score",()=>{
+ const verified=C.validateRubric(rubric);
+ const unscored={...report,questions:report.questions.map(q=>({...q,aiMarks:null}))};
+ const result=C.validateReport(unscored,verified,1);
+ assert(result.assessmentUnavailable);
+ assert(result.provisional);
+ assert.equal(result.aiTotal,null);
+ assert.match(result.summary,/not a zero score/);
+ const zero=C.validateReport({...unscored,questions:unscored.questions.map(q=>({...q,aiMarks:0}))},verified,1);
+ assert.equal(zero.aiTotal,0);
+ assert.equal(zero.assessmentUnavailable,false);
+});

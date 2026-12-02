@@ -403,7 +403,8 @@ function validateReport(raw, rubric, pageCount) {
       Math.round(counted.reduce((s, q) => s + (q[k] ?? 0), 0) * 100) / 100;
   if (counted.reduce((s, q) => s + q.maxMarks, 0) > rubric.maxTotal + 0.001)
     fail("Counted maximum exceeds the paper maximum.");
-  const provisional = rubric.coverageIncomplete === true || counted.some((q) => q.aiMarks === null);
+  const assessmentUnavailable = !counted.length || counted.every(q=>q.aiMarks===null);
+  const provisional = assessmentUnavailable || rubric.coverageIncomplete === true || counted.some((q) => q.aiMarks === null);
   return {
     questions,
     maxTotal: rubric.maxTotal,
@@ -415,8 +416,9 @@ function validateReport(raw, rubric, pageCount) {
       ? null
       : sum("teacherMarks"),
     provisional,
-    ...(rubric.coverageIncomplete ? {coverageIncomplete:true,printedDescriptiveTotal:rubric.printedDescriptiveTotal,paperIssues:rubric.paperIssues,assessmentUnavailable:!questions.length} : {}),
-    summary: text(raw.summary, 10000),
+    assessmentUnavailable,
+    ...(rubric.coverageIncomplete ? {coverageIncomplete:true,printedDescriptiveTotal:rubric.printedDescriptiveTotal,paperIssues:rubric.paperIssues} : {}),
+    summary: assessmentUnavailable ? "Assessment unavailable — no marks awarded yet. All identified counted questions remain unscored; this is not a zero score." : text(raw.summary, 10000),
     strengths: strings(raw.strengths),
     improvements: strings(raw.improvements),
     correctionReview: strings(raw.correctionReview),

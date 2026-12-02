@@ -16,6 +16,24 @@ if not errorlevel 1 (
   exit /b 1
 )
 echo Downloading the updated review program...
+curl.exe --fail --location --retry 2 "https://raw.githubusercontent.com/MessiahSastry/Question-Bank/main/descriptive-review-worker/render-paper.py" --output "descriptive-review-worker\.render-paper-update.py"
+if errorlevel 1 goto update_failed
+curl.exe --fail --location --retry 2 "https://raw.githubusercontent.com/MessiahSastry/Question-Bank/main/descriptive-review-worker/requirements-render.txt" --output "descriptive-review-worker\.requirements-render-update.txt"
+if errorlevel 1 goto update_failed
+if not exist "descriptive-review-worker\.paper-render-env\Scripts\python.exe" (
+  py -3 -m venv "descriptive-review-worker\.paper-render-env"
+  if errorlevel 1 python -m venv "descriptive-review-worker\.paper-render-env"
+  if errorlevel 1 goto python_missing
+)
+"descriptive-review-worker\.paper-render-env\Scripts\python.exe" -m pip install -r "descriptive-review-worker\.requirements-render-update.txt"
+if errorlevel 1 goto update_failed
+"descriptive-review-worker\.paper-render-env\Scripts\python.exe" -c "import pypdfium2, PIL"
+if errorlevel 1 goto update_failed
+copy /y "descriptive-review-worker\.render-paper-update.py" "descriptive-review-worker\render-paper.py" >nul
+if errorlevel 1 goto update_failed
+copy /y "descriptive-review-worker\.requirements-render-update.txt" "descriptive-review-worker\requirements-render.txt" >nul
+if errorlevel 1 goto update_failed
+del /q "descriptive-review-worker\.render-paper-update.py" "descriptive-review-worker\.requirements-render-update.txt" >nul 2>nul
 curl.exe --fail --location --retry 2 "https://raw.githubusercontent.com/MessiahSastry/Question-Bank/main/descriptive-review-worker/worker.mjs" --output "descriptive-review-worker\.worker-update.mjs"
 if errorlevel 1 goto update_failed
 curl.exe --fail --location --retry 2 "https://raw.githubusercontent.com/MessiahSastry/Question-Bank/main/descriptive-review-worker/review.mjs" --output "descriptive-review-worker\.review-update.mjs"
@@ -54,5 +72,10 @@ exit /b 1
 
 :missing_tools
 echo Node.js and Windows curl are needed. Use the laptop where the review program was installed.
+pause
+exit /b 1
+
+:python_missing
+echo Python 3.10 or newer is required for the visual PDF renderer. Install Python from python.org and retry.
 pause
 exit /b 1
