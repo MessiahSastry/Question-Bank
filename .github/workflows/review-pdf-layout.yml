@@ -1,0 +1,42 @@
+name: Check review PDF pages
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/review-pdf-layout.yml']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Repository ref to check'
+        default: 'main'
+        type: string
+permissions:
+  contents: read
+jobs:
+  browser-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'fa820d427a18dcbba532e688463d0818dd0dec08' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check page planning
+        run: node --test tests/descriptive-review-pdf.test.cjs
+      - name: Export actual PDFs in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/review-pdf-browser" --no-package-lock --no-audit --no-fund playwright@1.62.1
+          export NODE_PATH="$RUNNER_TEMP/review-pdf-browser/node_modules"
+          export CAMPUS_PDF_CHROME="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$CAMPUS_PDF_CHROME" ]; then
+            "$RUNNER_TEMP/review-pdf-browser/node_modules/.bin/playwright" install --with-deps chromium
+          fi
+          node tests/descriptive-review-pdf.browser.cjs
+      - name: Save PDF layout evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: descriptive-review-pdf-layout
+          path: test-output/review-pdf/
+          if-no-files-found: ignore
+          retention-days: 7
