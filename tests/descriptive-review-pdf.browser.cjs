@@ -10,8 +10,8 @@ const downloading = script.slice(script.indexOf("  function individualReviewFile
 const context = { year: "2026-27", className: "10th Class", sectionName: "A Section", examName: "Summative Assessment 1", subject: "Physical Science", paperSet: "1", studentName: "Sample Student", roll: "1" };
 const short = { number: "1", maxMarks: 1, aiMarks: 1, counted: true, pages: [1], topic: "Acidic, basic and neutral salt solutions", creditSummary: "You correctly chose Group B.", reason: "Correct answer.", evidence: "Group B" };
 const long = { ...short, number: "2", maxMarks: 4, aiMarks: 3, topic: "Pickle storage and reactive metal vessels", creditSummary: "You identified the need for safe food storage.", deductionReason: "An airtight container can still be made of copper; you did not recommend a non-reactive material.", correctAnswer: "Store the pickle in a clean glass jar instead of a bare copper vessel. Acid in the pickle can react with copper and contaminate the food. ".repeat(22), correctionType: "complete_answer", correctionVerified: true, nextStep: "When a question names a metal vessel, check whether the food can react with that metal.", referenceSources: [{ title: "Official textbook reference", url: "https://ncert.nic.in/textbook/pdf/jesc102.pdf", pages: [3], basis: "online_reference_search" }] };
-const questions = [short, long, ...Array.from({ length: 8 }, (_, i) => ({ ...short, number: String(i + 3) })), { ...long, number: "11", topic: "Mathematical working", correctAnswer: "Part (i): k = ±√24\nPart (ii): k = 6 only.\nCheck: k ≠ 0 because the equation must remain quadratic.\n".repeat(15), correctionType: "corrected_work" }, { ...short, number: "12", topic: "Language feedback", creditSummary: "सही विचार को स्वीकार किया गया है।\nసరైన భావాన్ని మీ మాటల్లో వివరించారు." }];
-const report = { questions, aiTotal: 16, aiSubtotal: 16, maxTotal: 18, summary: "Sample report for a PDF layout regression check.", strengths: ["You identify the correct scientific ideas."], improvements: ["Check the missing condition before finalising an answer."], paperReview: [] };
+const questions = [short, long, ...Array.from({ length: 8 }, (_, i) => ({ ...short, number: String(i + 3) })), { ...long, number: "11", topic: "Mathematical working", correctAnswer: "Part (i): k = ±√24\nPart (ii): k = 6 only.\nCheck: k ≠ 0 because the equation must remain quadratic.\n".repeat(15), correctionType: "corrected_work" }, { ...long, number: "12", topic: "Hindi feedback", creditSummary: "मुख्य विचार सही है।", deductionReason: "एक आवश्यक बिंदु अधूरा है।", correctAnswer: "सही विचार को अपने शब्दों में स्पष्ट रूप से समझाइए। प्रत्येक आवश्यक बिंदु पूरा लिखिए और उत्तर को प्रश्न से जोड़िए। ".repeat(20), nextStep: "सभी आवश्यक बिंदु लिखिए।", referenceSources: [] }, { ...long, number: "13", topic: "Telugu feedback", creditSummary: "ప్రధాన భావం సరైనది.", deductionReason: "అవసరమైన ఒక అంశం అసంపూర్ణంగా ఉంది.", correctAnswer: "సరైన భావాన్ని మీ మాటల్లో స్పష్టంగా వివరించండి. ప్రశ్నకు అవసరమైన అంశాలను క్రమంగా రాయండి. ".repeat(20), nextStep: "అవసరమైన అంశాలను పూర్తి చేయండి.", referenceSources: [] }];
+const report = { questions, aiTotal: questions.reduce((n, q) => n + q.aiMarks, 0), aiSubtotal: questions.reduce((n, q) => n + q.aiMarks, 0), maxTotal: questions.reduce((n, q) => n + q.maxMarks, 0), summary: "Sample report for a PDF layout regression check.", strengths: ["You identify the correct scientific ideas."], improvements: ["Check the missing condition before finalising an answer."], paperReview: [] };
 const record = { id: "layout-example", revision: 1, paperRevision: 1, reviewedAt: Date.now(), context, report };
 
 (async () => {
@@ -36,9 +36,20 @@ const record = { id: "layout-example", revision: 1, paperRevision: 1, reviewedAt
       window.CampusReviewPdf.download = async (...args) => (window.exportResult = await download(...args));
       const toDataURL = HTMLCanvasElement.prototype.toDataURL;
       window.pageImages = [];
+      window.pageEdges = [];
       HTMLCanvasElement.prototype.toDataURL = function (...args) {
         const value = toDataURL.apply(this, args);
-        if (args[0] === "image/jpeg" && args[1] === 0.98) window.pageImages.push(value);
+        if (args[0] === "image/jpeg" && args[1] === 0.98) {
+          window.pageImages.push(value);
+          const context = this.getContext("2d");
+          let dark = 0;
+          for (const y of [0, 1, this.height - 2, this.height - 1]) {
+            const data = context.getImageData(0, y, this.width, 1).data;
+            for (let p = 0; p < data.length; p += 4)
+              if (data[p + 3] > 128 && data[p] < 160 && data[p + 1] < 160 && data[p + 2] < 160) dark++;
+          }
+          window.pageEdges.push(dark);
+        }
         return value;
       };
     }, record);
@@ -49,6 +60,7 @@ const record = { id: "layout-example", revision: 1, paperRevision: 1, reviewedAt
         document.getElementById("reportContent").innerHTML = first + '<section data-pdf-new-page style="break-before:page">' + first + '</section>';
         S.currentReport = { context: { examName: "Combined_Review", className: "2026-27" } };
         window.pageImages = [];
+        window.pageEdges = [];
       });
       const kind = combined ? "combined" : "individual";
       const downloadEvent = page.waitForEvent("download", { timeout: 90000 });
@@ -57,7 +69,8 @@ const record = { id: "layout-example", revision: 1, paperRevision: 1, reviewedAt
       const pdfPath = path.join(out, kind + ".pdf");
       await downloaded.saveAs(pdfPath);
       if (!combined) assert.equal(downloaded.suggestedFilename(), "SA1_10th_Sample_Student_Review.pdf");
-      const { result, images } = await page.evaluate(() => ({ result: window.exportResult, images: window.pageImages }));
+      const { result, images, edges } = await page.evaluate(() => ({ result: window.exportResult, images: window.pageImages, edges: window.pageEdges }));
+      assert(edges.every(count => count === 0), "No rendered text pixels may touch either edge of a PDF page slice");
       assert(result.pages.length >= 3);
       assert.equal(result.pages[0].start, 0);
       assert.equal(result.pages.at(-1).end, result.height);

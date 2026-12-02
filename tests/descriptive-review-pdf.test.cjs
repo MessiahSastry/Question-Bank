@@ -1,5 +1,5 @@
 const test = require("node:test"), assert = require("node:assert/strict");
-const { planPages } = require("../descriptive-review/pdf-export.js");
+const { planPages, findRasterCut } = require("../descriptive-review/pdf-export.js");
 
 function intact(pages, ranges, height, capacity) {
   assert.equal(pages[0].start, 0);
@@ -36,6 +36,24 @@ test("a deliberate page break inside a line moves before that line without a tin
 test("the last line's safety padding never creates an empty final page", () => {
   assert.deepEqual(planPages(200, 100, [{ start: 190, end: 202 }]),
     [{ start: 0, end: 100 }, { start: 100, end: 200 }]);
+});
+test("rendered dark text is avoided even when a DOM text box missed the glyph", () => {
+  const bitmap = { width: 4, height: 120, data: new Uint8ClampedArray(4 * 120 * 4).fill(255) };
+  for (let y = 94; y <= 104; y++) {
+    const p = (y * bitmap.width + 1) * 4;
+    bitmap.data[p] = bitmap.data[p + 1] = bitmap.data[p + 2] = 20;
+  }
+  const cut = findRasterCut(bitmap, 0, 100, 60);
+  assert(cut <= 92 && cut >= 85, "The cut leaves a clear raster margin around the complete glyph");
+});
+test("the blue answer-box accent does not prevent flowing text to another page", () => {
+  const bitmap = { width: 2, height: 120, data: new Uint8ClampedArray(2 * 120 * 4).fill(255) };
+  for (let y = 0; y < 120; y++) bitmap.data.set([57, 119, 168, 255], y * bitmap.width * 4);
+  assert.equal(findRasterCut(bitmap, 0, 100, 60), 100);
+});
+test("a raster adjustment of a student separator does not make a sliver page", () => {
+  const pages = planPages(240, 100, [], [150], position => position === 150 ? 147 : position);
+  assert.deepEqual(pages, [{ start: 0, end: 100 }, { start: 100, end: 147 }, { start: 147, end: 240 }]);
 });
 test("overlapping inline text and label ranges are treated as one protected unit", () => {
   const ranges = [{ start: 70, end: 95 }, { start: 90, end: 115 }, { start: 110, end: 130 }];
