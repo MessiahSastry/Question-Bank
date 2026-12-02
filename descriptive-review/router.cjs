@@ -3,6 +3,8 @@ const crypto = require("node:crypto");
 const C = require("./core.cjs");
 const random = () => crypto.randomBytes(32).toString("base64url");
 const digest = (s) => crypto.createHash("sha256").update(s).digest("hex");
+const REVIEW_LEASE_MS = 10 * 60000;
+const leaseExpired = (script) => !Number.isFinite(script.leaseUntil) || script.leaseUntil <= Date.now();
 module.exports = function createReviewRouter({
   express,
   multer,
@@ -231,7 +233,10 @@ module.exports = function createReviewRouter({
     if (script.status === "pending" && !paper) displayStatus = "awaiting_paper";
     if (script.status === "completed" && paperOutdated) displayStatus = "paper_updated";
     else if(script.status==="completed" && reportNeedsVerification(script.report)) displayStatus="verification_required";
-    return { paperOutdated, displayStatus };
+    const reviewLeaseExpired=script.status==="reviewing" && leaseExpired(script);
+    if(reviewLeaseExpired)displayStatus="failed";
+    const reviewLastContactAt=script.status==="reviewing"&&Number.isFinite(script.leaseUntil)?script.leaseUntil-REVIEW_LEASE_MS:null;
+    return { paperOutdated, displayStatus, reviewLeaseExpired, reviewLastContactAt };
   }
   function resetForPaper(script, paper) {
     delete script.recheckFromRevision;
@@ -348,7 +353,7 @@ module.exports = function createReviewRouter({
       r.workerId !== worker.id ||
       !req.body.claim ||
       r.claim !== req.body.claim ||
-      r.leaseUntil < Date.now()
+      leaseExpired(r)
     )
       C.fail("Review job has changed or its lease expired.", 409);
     return r;
@@ -429,7 +434,7 @@ module.exports = function createReviewRouter({
             (!r.requestedModel || worker.modelSelectionSupported) &&
             (!r.requiredMethodology || worker.reviewMethodology===r.requiredMethodology) &&
             (r.status === "queued" ||
-              (r.status === "reviewing" && r.leaseUntil < Date.now())),
+              (r.status === "reviewing" && leaseExpired(r))),
         )
         .sort((a, b) => a.updatedAt - b.updatedAt);
       for (const row of rows) {
@@ -442,7 +447,7 @@ module.exports = function createReviewRouter({
             (old.requestedModel && !worker.modelSelectionSupported) ||
             (old.requiredMethodology && worker.reviewMethodology!==old.requiredMethodology) ||
             !["queued", "reviewing"].includes(old.status) ||
-            (old.status === "reviewing" && old.leaseUntil > Date.now())
+            (old.status === "reviewing" && !leaseExpired(old))
           )
             return null;
           if (old.requestedWorkerId && old.requestedWorkerId !== worker.id) {
@@ -478,7 +483,7 @@ module.exports = function createReviewRouter({
           old.status = "reviewing";
           old.workerId = worker.id;
           old.claim = random();
-          old.leaseUntil = Date.now() + 10 * 60000;
+          old.leaseUntil = Date.now() + REVIEW_LEASE_MS;
           old.attempts = (old.attempts || 0) + 1;
           old.updatedAt = Date.now();
           paper = latest;
@@ -521,7 +526,7 @@ module.exports = function createReviewRouter({
           old.claim !== req.body.claim
         )
           C.fail("Review job changed.", 409);
-        old.leaseUntil = Date.now() + 10 * 60000;
+        old.leaseUntil = Date.now() + REVIEW_LEASE_MS;
         return old;
       });
       res.json({ ok: true });
@@ -795,13 +800,11 @@ module.exports = function createReviewRouter({
           continue;
         const paperKey = C.key("paper", r.context);
         if (!papers.has(paperKey)) papers.set(paperKey, paperFor(r.context));
-        const { displayStatus, paperOutdated, paperArchived } = await reportPaperState(r, await papers.get(paperKey));
-        if (req.query.status && displayStatus !== req.query.status) continue;
+        const state = await reportPaperState(r, await papers.get(paperKey));
+        if (req.query.status && state.displayStatus !== req.query.status) continue;
         rows.push({
           ...r,
-          displayStatus,
-          paperOutdated,
-          paperArchived,
+          ...state,
           claim: undefined,
           workerId: undefined,
         });
@@ -1128,6 +1131,28 @@ module.exports = function createReviewRouter({
         return old;
       });
       res.json({ ok: true });
+    }),
+  );
+  router.post(
+    "/submissions/:id/recover",
+    asyncRoute(async(req,res)=>{
+      const current=await getScript(req);
+      await transaction(current.id,async(old,tx)=>{
+        if(!old||!C.canRead(req.user,old))C.fail("You can only recover your own submissions.",403);
+        expectedRevision(req.body.revision,old);
+        if(old.status!=="reviewing"||old.report||!leaseExpired(old))
+          C.fail("This review is still active or its status has changed. Refresh before retrying.",409);
+        const latest=await reviewPaperFor(old,tx);
+        if(!matchesPaper(old,latest))resetForPaper(old,latest);
+        old.status=latest?"queued":"pending";
+        old.attempts=0;
+        old.updatedAt=Date.now();
+        old.recoveryRequestedAt=old.updatedAt;
+        old.recoveryRequestedByUid=req.user.uid;
+        for(const key of ["claim","workerId","leaseUntil","failure"])delete old[key];
+        return old;
+      });
+      res.json({ok:true});
     }),
   );
   router.post(

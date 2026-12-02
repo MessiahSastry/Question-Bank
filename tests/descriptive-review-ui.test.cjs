@@ -98,6 +98,7 @@ require("node:test")(
         appendRequests = 0,
         failAppend = false,
         pendingOnlyRequests = 0,
+        recoveryRequests = 0,
         evidenceRequests = [],
         modelCatalog = [{ id: "model-one", name: "Model One" }, { id: "model-two", name: "Model Two" }];
       w.URL.createObjectURL = () => "blob:test-" + ++objectId;
@@ -258,6 +259,14 @@ require("node:test")(
         else if (/^\/submissions\/script_1\/versions\/\d+\/pages\/\d+$/.test(p)) {
           evidenceRequests.push(p);
           return new Response(new Uint8Array([255,216,255,1]),{headers:{"Content-Type":"image/jpeg"}});
+        }
+        else if (p === "/submissions/script_1/recover") {
+          recoveryRequests++;
+          assert.equal(rows[0].reviewLeaseExpired,true);
+          assert.equal(JSON.parse(options.body).revision,rows[0].revision);
+          rows[0].status=rows[0].displayStatus="queued";
+          rows[0].reviewLeaseExpired=false;
+          value={ok:true};
         }
         else if (p === "/submissions/script_1/pages") {
           appendRequests++;
@@ -578,6 +587,25 @@ require("node:test")(
       await wait(()=>pendingOnlyRequests===1&&$("confirmationDialog").open);
       assert.equal(rows[0].status,"queued");
       assert(!w.document.querySelector('[data-action="recheck-pending"]'));
+      w.document.querySelector('[data-close="confirmationDialog"]').click();
+      rows[0].status=rows[0].displayStatus="reviewing";
+      rows[0].reviewLastContactAt=Date.now();
+      rows[0].reviewLeaseExpired=false;
+      $("refreshBtn").click();
+      await wait(()=>$("queue").textContent.includes("Review computer last contact"));
+      assert(!w.document.querySelector('[data-action="recover"]'),"An active review has no restart control");
+      rows[0].displayStatus="failed";rows[0].reviewLeaseExpired=true;rows[0].reviewLastContactAt=Date.now()-700000;
+      $("refreshBtn").click();
+      await wait(()=>w.document.querySelector('[data-action="recover"][data-id="script_1"]'));
+      assert($("stats").textContent.includes("Interrupted: 1"));
+      assert($("queue").textContent.includes("using the saved answer pages"));
+      const recoveryPages=structuredClone(rows[0].pages),recoveryRevision=rows[0].revision,uploadsBefore=appendRequests;
+      const recoveryButton=w.document.querySelector('[data-action="recover"][data-id="script_1"]');
+      recoveryButton.click();recoveryButton.click();
+      await wait(()=>$("confirmationDialog").open&&recoveryRequests===1);
+      assert.equal(rows[0].revision,recoveryRevision);assert.deepEqual(rows[0].pages,recoveryPages);
+      assert.equal(appendRequests,uploadsBefore);assert.equal(rows[0].status,"queued");
+      assert(!w.document.querySelector('[data-action="recover"]'));
       w.document.querySelector('[data-close="confirmationDialog"]').click();
       console.log(
         (owner ? "Academic In-charge" : "Teacher") +
