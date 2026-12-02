@@ -194,6 +194,18 @@ function strings(a) {
     fail("AI returned invalid observations.");
   return a;
 }
+function referenceSources(value) {
+  const hosts=new Set(["cse.ap.gov.in","samagrashiksha.ap.gov.in","scert.ap.gov.in","apscert.gov.in","scert.telangana.gov.in","ncert.nic.in","epathshala.nic.in","diksha.gov.in"]);
+  if(!Array.isArray(value))return [];
+  return value.slice(0,4).flatMap(source=>{
+    if(!source||typeof source.title!=="string"||!source.title.trim()||typeof source.url!=="string"||source.url.length>1500||!Array.isArray(source.pages)||(!source.pages.length&&source.basis!=="online_reference_search")||source.pages.length>12||source.pages.some(n=>!Number.isInteger(n)||n<1||n>800)||!["online_reference_search","verified_reference_note"].includes(source.basis))return [];
+    let url;try{url=new URL(source.url);}catch{return [];}
+    if(url.protocol!=="https:"||url.username||url.password||url.port||!hosts.has(url.hostname.replace(/^www\./,"")))return [];
+    return [{title:source.title.trim().slice(0,300),url:url.href,pages:[...new Set(source.pages)],basis:source.basis,
+      ...(typeof source.verifiedAt==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(source.verifiedAt)?{verifiedAt:source.verifiedAt}:{}),
+      ...(typeof source.sha256==="string"&&/^[a-f0-9]{64}$/.test(source.sha256)?{sha256:source.sha256}:{})}];
+  });
+}
 // Printed main questions, independently scored rows, and required attempts are
 // different units. Subparts share a main identifier; OR alternatives can share it.
 function mainQuestionId(q) {
@@ -313,12 +325,14 @@ function validateRubric(raw, { allowIncomplete = false, requireInventory = false
         : text(q.choiceGroup, 80);
     if (choiceGroup && !groups.some((g) => g.id === choiceGroup))
       fail("Unknown choice group.");
+    const sources=referenceSources(q.sourceReferences);
     return {
       number: num,
       maxMarks,
       choiceGroup,
       question: text(q.question, 10000),
       criteria: text(q.criteria, 12000),
+      ...(sources.length?{sourceReferences:sources}:{}),
       ...(requireInventory && q.requiresManual === true ? {requiresManual:true} : {}),
     };
   });
@@ -392,6 +406,7 @@ function validateReport(raw, rubric, pageCount) {
     }
     const answerReason=text(q.reason,6000),
       criteriaBlocker="Question-paper content or marking criteria remain unverified. ";
+    const sources=referenceSources(expected.sourceReferences||q.referenceSources);
     return {
       number: q.number,
       maxMarks: expected.maxMarks,
@@ -400,6 +415,7 @@ function validateReport(raw, rubric, pageCount) {
       reviewPending: aiMarks !== null && q.reviewPending === true,
       teacherMarks,
       pages: [...new Set(q.pages)],
+      ...(sources.length?{referenceSources:sources}:{}),
       ...(mappingStatus?{mappingStatus}:{}),
       numberingIssue:["none","missing","unclear","incorrect","alternative_missing"].includes(q.numberingIssue)?q.numberingIssue:"none",
       matchBasis:short("matchBasis",1000),

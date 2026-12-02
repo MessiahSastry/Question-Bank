@@ -305,6 +305,7 @@ server.listen(PORT, "127.0.0.1", () =>
     "Campus Connect review computer: " +
       ORIGIN +
       "\nCorrection methodology: " + REVIEW_METHODOLOGY +
+      "\nReference search: official online sources" +
       "\nOpen this local address to connect your ChatGPT plan.",
   ),
 );
@@ -343,6 +344,7 @@ async function tick() {
       call,
       accessToken: token,
       model: reviewModel,
+      referenceCacheDir: path.join(DIR,"textbook-cache"),
       progress: (message) => {
         lastMessage = job.context.studentName + " · " + message;
       },
