@@ -683,3 +683,20 @@ test("an invented reference page cannot clear a factual marking blocker",async()
  const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV9:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",renderPaper:mockPaperRender,referenceLookup:async()=>({sources:[{id:"reference-1",title:"Official handbook",url:"https://ncert.nic.in/textbook/pdf/book.pdf",pages:[2],basis:"online_reference_search",questionNumbers:["4"]}],content:[],issues:[]}),inference:async()=>({value:outputs.shift()})});
  assert.equal(result.questions[0].aiMarks,null);assert.equal(result.questions[0].verificationIssue,"verification_incomplete");assert.match(result.questions[0].neededEvidence,/unavailable source or page/);assert.equal(outputs.length,0);
 });
+
+test("student-friendly feedback follows the moderated answer and never retains a stale correction",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ const rubric=cachedRubric({maxTotal:3,choiceGroups:[],questions:[{number:"1",maxMarks:2,choiceGroup:null,question:"Explain Mandela's role",criteria:"Sacrifices and representation, one mark each"},{number:"2",maxMarks:1,choiceGroup:null,question:"Name the event",criteria:"Inauguration"}]});
+ const initial={number:"1",counted:true,aiMarks:1,pages:[1],reason:"Sacrifices explained; representation missing",evidence:"Visible answer",mappingStatus:"numbered",matchBasis:"Number and content match",creditSummary:"You explained the sacrifices.",deductionReason:"Representation is missing.",correctAnswer:"STALE INITIAL CORRECTION",correctionType:"complete_answer",correctionVerified:true,nextStep:"STALE INITIAL TIP"};
+ const full={...initial,number:"2",aiMarks:1};
+ for(const feedback of [true,false]){
+  const moderated={number:"1",counted:true,aiMarks:1,pages:[1],reason:"Correct idea credited; a second connection is needed",evidence:"Visible answer",mappingStatus:"numbered",matchBasis:"Number and content match",...(feedback?{creditSummary:"You explained the sacrifices.",deductionReason:"You did not explain that Mandela represented their struggle.",correctAnswer:"Mandela represented the collective struggle of his people.",correctionType:"complete_answer",correctionVerified:true,nextStep:"Connect the person with the event."}:{})};
+  const outputs=[{questions:[initial,full]},{questions:[moderated]}],requests=[];
+  const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV9:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",renderPaper:mockPaperRender,inference:async(a,b,c,d)=>{requests.push({instructions:c,content:d});return {value:outputs.shift()}}});
+  assert.equal(requests.length,2,"Feedback uses the existing marking calls");assert.equal(result.questions[0].aiMarks,1);
+  assert.equal(result.questions[0].correctAnswer,feedback?moderated.correctAnswer:"");assert(!JSON.stringify(result.questions).includes("STALE INITIAL CORRECTION"));
+  assert.equal(result.questions[1].correctAnswer,"");assert.equal(result.questions[1].deductionReason,"");assert.equal(result.questions[1].nextStep,"");
+  assert(requests.every(r=>r.instructions.includes("STUDENT-FRIENDLY FEEDBACK")));
+  assert(requests.every(r=>r.content[0].text.includes("correctionVerified")));
+ }
+});

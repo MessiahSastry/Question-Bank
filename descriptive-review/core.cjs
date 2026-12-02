@@ -407,6 +407,9 @@ function validateReport(raw, rubric, pageCount) {
     const answerReason=text(q.reason,6000),
       criteriaBlocker="Question-paper content or marking criteria remain unverified. ";
     const sources=referenceSources(expected.sourceReferences||q.referenceSources);
+    const assessedDeduction=q.counted&&aiMarks!==null&&!q.reviewPending&&aiMarks<expected.maxMarks,
+      correctionType=["complete_answer","corrected_work","improved_excerpt"].includes(q.correctionType)?q.correctionType:"",
+      correctionVerified=assessedDeduction&&q.correctionVerified===true&&!!correctionType&&!!short("correctAnswer",4000);
     return {
       number: q.number,
       maxMarks: expected.maxMarks,
@@ -423,7 +426,11 @@ function validateReport(raw, rubric, pageCount) {
       neededEvidence:verificationIssue==="none"?"":short("neededEvidence",1000)||(expected.requiresManual?expected.criteria.slice(0,1000):"The automatic question check remains unresolved."),
       topic:short("topic",160),
       creditSummary:short("creditSummary",600),
-      nextStep:short("nextStep",600),
+      deductionReason:assessedDeduction?short("deductionReason",1200):"",
+      correctAnswer:correctionVerified?short("correctAnswer",4000):"",
+      correctionType:correctionVerified?correctionType:"",
+      correctionVerified,
+      nextStep:aiMarks===expected.maxMarks?"":short("nextStep",600),
       reason: expected.requiresManual && !answerReason.startsWith(criteriaBlocker) && !answerReason.startsWith("Question-paper content or marking criteria require manual verification. ")
         ? (criteriaBlocker+expected.criteria+" Answer assessment: "+answerReason).slice(0,6000)
         : answerReason,

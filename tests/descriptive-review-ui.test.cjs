@@ -30,6 +30,10 @@ const report = {
       matchBasis: "Number 1 and the required concept are visible",
       topic: "Condensation",
       creditSummary: "Correct change of state",
+      deductionReason: "You did not explain that cooling causes the change.",
+      correctAnswer: "Condensation happens when water vapour cools and changes into liquid water.",
+      correctionType: "complete_answer",
+      correctionVerified: true,
       nextStep: "Explain cooling",
       referenceSources: [
         {title:"Official lesson reference",url:"https://scert.telangana.gov.in/PDF/publication/moduls/HIN_HB_X.pdf",pages:[],basis:"online_reference_search"},
@@ -175,6 +179,10 @@ require("node:test")(
           assert(!el.closest("dialog"));
           assert(el.querySelector('a[href="https://scert.telangana.gov.in/PDF/publication/moduls/HIN_HB_X.pdf"]'),"Source links are retained in the PDF handoff");
           assert(!el.textContent.includes("Unsafe reference"));
+          assert(el.textContent.includes("What you did correctly"));
+          assert(el.textContent.includes("Why you lost 1 mark"));
+          assert(el.textContent.includes("A complete answer"));
+          assert(el.textContent.includes("Remember"));
           assert.equal(el.querySelectorAll("[data-evidence-question]").length,0,"Interactive source-image buttons are excluded from PDF exports");
           return this;
         },
@@ -404,11 +412,33 @@ require("node:test")(
       assert($("revisionFocusRows").textContent.includes("Condensation"));
       assert.equal($("revisionFocusRows").querySelectorAll("td")[2].textContent,"1");
       w.document.querySelector('[data-action="report"][data-id="script_1"]').click();
+      assert.equal($("reportContent").querySelectorAll(".question-review").length,1);
+      assert.equal($("reportContent").querySelectorAll(".question-review table").length,0);
+      assert($("reportContent").textContent.includes("Why you lost 1 mark"));
+      assert($("reportContent").textContent.includes("Condensation happens when water vapour cools"));
       $("reportContent").querySelector('[data-evidence-question="1"]').click();
       await wait(()=>$("scriptImages").querySelector("img"));
       assert.equal(evidenceRequests.at(-1),"/submissions/script_1/versions/1/pages/0");
       assert($("scriptImages").textContent.includes("Number 1 and the required concept"));
       $("scriptDialog").close();$("reportDialog").close();
+      const formattedReport=structuredClone(rows[0].report);
+      rows[0].report={...formattedReport,aiTotal:4,aiSubtotal:4,questions:[{...formattedReport.questions[0],aiMarks:4}]};
+      $("refreshBtn").click();
+      await wait(()=>$("queue").textContent.includes("Review marks: 4 / 4"));
+      w.document.querySelector('[data-action="report"][data-id="script_1"]').click();
+      assert(!$("reportContent").textContent.includes("Why you lost"));
+      assert(!$("reportContent").textContent.includes("A complete answer"));
+      assert(!$("reportContent").querySelector(".question-review").textContent.includes("Remember"));
+      $("reportDialog").close();
+      rows[0].report={...formattedReport,questions:[{...formattedReport.questions[0],creditSummary:"",deductionReason:"",correctAnswer:"",correctionVerified:false,nextStep:""}]};
+      $("refreshBtn").click();
+      await wait(()=>$("queue").textContent.includes("Review marks: 3 / 4"));
+      w.document.querySelector('[data-action="report"][data-id="script_1"]').click();
+      assert($("reportContent").textContent.includes("Review note"));
+      assert($("reportContent").textContent.includes("Three correct points."));
+      assert(!$("reportContent").textContent.includes("A complete answer"),"Earlier reports never invent missing worked answers");
+      $("reportDialog").close();
+      rows[0].report=formattedReport;
       rows[0].displayStatus = "paper_updated";
       $("refreshBtn").click();
       await wait(() => w.document.querySelector(".badge.paper_updated"));
@@ -441,6 +471,7 @@ require("node:test")(
       assert($("reportContent").textContent.includes("The poet's identity needs verification"));
       assert($("reportContent").textContent.includes("A clear continuation page is needed"));
       assert($("revisionFocus").hidden,"Unscored, provisional and uncounted answers do not become revision weaknesses");
+      assert.equal($("reportContent").querySelectorAll(".answer-example").length,0,"Pending and uncounted answers cannot display a correction as verified");
       $("reportDialog").close();
       rows[0].report=originalReport;
       rows[0].paperOutdated=true;
