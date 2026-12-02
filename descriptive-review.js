@@ -1230,6 +1230,22 @@
     S.currentReport = { context: { examName: "Combined_Review", className: ctx().year, sectionName: "", subject: "", roll: "" } };
     $("reportDialog").showModal();
   }
+  function individualReviewFilename(c) {
+    const examName=String(c.examName||c.examId||"Exam"),
+      examMatch=examName.match(/\b(summative\s+assessment|formative\s+assessment|revision\s+test|periodic\s+test|unit\s+test|SA|FA|F|RT|PT|UT)\s*[-–:]?\s*(\d+)\b/i),
+      examCodes={summativeassessment:"SA",formativeassessment:"F",revisiontest:"RT",periodictest:"PT",unittest:"UT",sa:"SA",fa:"F",f:"F",rt:"RT",pt:"PT",ut:"UT"},
+      exam=examMatch?examCodes[examMatch[1].replace(/\s+/g,"").toLowerCase()]+examMatch[2]:examName,
+      className=String(c.className||c.classId||"Class").trim(),
+      classMatch=className.match(/^(?:class\s*)?(\d{1,2})(?:st|nd|rd|th)?(?:\s*class)?$/i);
+    let schoolClass=className;
+    if(classMatch){
+      const n=Number(classMatch[1]), suffix=n%100>=11&&n%100<=13?"th":({1:"st",2:"nd",3:"rd"}[n%10]||"th");
+      schoolClass=n+suffix;
+    }
+    return [exam,schoolClass,c.studentName||(c.roll?"Roll "+c.roll:"Student"),"Review"]
+      .map(part=>String(part).normalize("NFC").replace(/[^\p{L}\p{M}\p{N}_-]+/gu,"_").replace(/_+/g,"_").replace(/^_+|_+$/g,""))
+      .filter(Boolean).join("_")+".pdf";
+  }
   async function downloadPdf() {
     if (!S.currentReport) return;
     if (!window.html2pdf) throw Error("The PDF library could not load. Please check your connection and retry.");
@@ -1246,9 +1262,8 @@
     try {
       await document.fonts?.ready;
       const c = S.currentReport.context;
-      const filename = [c.examName, c.className, c.sectionName, c.subject, c.subject ? "Set-" + setOf(c) : "", c.roll ? "Roll-" + c.roll : "", "Descriptive-Review",
-        S.currentReport.revision ? "v" + S.currentReport.revision : ""].filter(Boolean).join("_")
-        .replace(/[^\p{L}\p{N}._-]+/gu, "_") + ".pdf";
+      const filename = S.currentReport.id ? individualReviewFilename(c)
+        : [c.examName,c.className,"Descriptive-Review"].filter(Boolean).join("_").replace(/[^\p{L}\p{N}._-]+/gu,"_")+".pdf";
       await html2pdf().set({
         margin: [12, 10, 12, 10], filename,
         image: { type: "jpeg", quality: 0.98 },

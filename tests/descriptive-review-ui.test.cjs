@@ -442,6 +442,7 @@ require("node:test")(
       w.document.querySelector("[data-action=report]").click();
       $("downloadPdfBtn").click();
       await wait(() => pdfSaved);
+      assert.equal(pdfFilename,"SA1_7th_Student_One_Review.pdf");
       $("reportDialog").close();
       rows[0].paperOutdated = false;
       rows[0].displayStatus = "completed";
@@ -515,7 +516,7 @@ require("node:test")(
       pdfSaved = false;
       $("downloadPdfBtn").click();
       await wait(() => pdfSaved);
-      assert(pdfFilename.endsWith("_v1.pdf"));
+      assert.equal(pdfFilename,"SA1_7th_Student_One_Review.pdf");
       $("reportDialog").close();
       const addPagesButton=()=>w.document.querySelector('[data-action="add-pages"][data-id="script_1"]');
       assert(addPagesButton().disabled,"Pages cannot be added during a queued review");
