@@ -1255,7 +1255,7 @@
     $("reportContent").innerHTML = "<h2>St. Patrick’s School</h2><h3>Combined Descriptive Review · " + esc(ctx().year) +
       "</h3><p>" + rows.length + " student review report(s). This compilation includes the currently filtered submissions.</p>" +
       "<table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>Review marks</th></tr></thead><tbody>" + summary +
-      "</tbody></table>" + rows.map((r) => '<section style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report, false) + "</section>").join("");
+      "</tbody></table>" + rows.map((r) => '<section data-pdf-new-page style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report, false) + "</section>").join("");
     S.currentReport = { context: { examName: "Combined_Review", className: ctx().year, sectionName: "", subject: "", roll: "" } };
     $("reportDialog").showModal();
   }
@@ -1277,7 +1277,7 @@
   }
   async function downloadPdf() {
     if (!S.currentReport) return;
-    if (!window.html2pdf) throw Error("The PDF library could not load. Please check your connection and retry.");
+    if (!window.CampusReviewPdf) throw Error("The PDF library could not load. Please check your connection and retry.");
     const b = $("downloadPdfBtn");
     b.disabled = true;
     const host = document.createElement("div");
@@ -1293,21 +1293,7 @@
       const c = S.currentReport.context;
       const filename = S.currentReport.id ? individualReviewFilename(c)
         : [c.examName,c.className,"Descriptive-Review"].filter(Boolean).join("_").replace(/[^\p{L}\p{N}._-]+/gu,"_")+".pdf";
-      await html2pdf().set({
-        margin: [12, 10, 12, 10], filename,
-        image: { type: "jpeg", quality: 0.98 },
-        html2canvas: {
-          scale: 2, useCORS: true, backgroundColor: "#ffffff",
-          scrollX: 0, scrollY: 0,
-          onclone(doc) {
-            doc.querySelectorAll("dialog[open]").forEach((dialog) => dialog.removeAttribute("open"));
-            doc.documentElement.scrollTop = 0;
-            doc.body.scrollTop = 0;
-          },
-        },
-        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-        pagebreak: { mode: ["css", "legacy"] },
-      }).from(printable).save();
+      await window.CampusReviewPdf.download(printable, filename);
     } finally {
       host.remove();
       b.disabled = false;
