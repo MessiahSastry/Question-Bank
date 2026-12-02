@@ -3137,11 +3137,51 @@ if (subtopicsMode === 'custom' && wrap) {
       });
     }
   }
-  // 2) Manual subtopics
+  // 2) Subject-level Discipline (computed)
+  const discEnabled = div.querySelector('.sub-disc-toggle')?.checked;
+  if (discEnabled) {
+    const disciplineMax = Number(div.querySelector('.sub-disc-max')?.value);
+    const fromDate = (div.querySelector('.sub-disc-from')?.value || '').trim();
+    const toDate = (div.querySelector('.sub-disc-to')?.value || '').trim();
+    if (!Number.isFinite(disciplineMax) || disciplineMax < 0.5 || disciplineMax > 200 || !Number.isInteger(disciplineMax * 2)) {
+      subjectConfigError = (subjName || 'Subject') + ': Enter a valid Discipline Max (0.5–200, in steps of 0.5).';
+      return;
+    }
+    if (!fromDate || !toDate || fromDate > toDate) {
+      subjectConfigError = (subjName || 'Subject') + ': Select a valid From Date and To Date for Discipline.';
+      return;
+    }
+    subjSubs.push({
+      name: 'Discipline',
+      max: disciplineMax,
+      computed: true,
+      computeRule: 'discipline_date_range_v1',
+      fromDate: fromDate,
+      toDate: toDate,
+
+     weights: {
+        attendance: 50,
+        homework: 25,
+        regularity: 25
+      },
+
+      rules: {
+        homeworkDefaultsForZero: 12,
+        lateDeduction: 0.25,
+        lateOverThresholdDeduction: 0.50,
+        lateThresholdMinutes: 15,
+        noUniformDeduction: 0.50,
+        noSignDeduction: 0.25,
+        regularityBase: 3
+      }
+    });
+  }
+  // 3) Manual subtopics
   wrap.querySelectorAll('[data-subtopic-row]').forEach(r => {
     const n = r.querySelector('input[data-subtopic-name]')?.value.trim();
     const mRaw = r.querySelector('input[data-subtopic-max]')?.value;
     const m = parseFloat(mRaw);
+    if (discEnabled && String(n || '').toLowerCase() === 'discipline') return;
     if (n && !Number.isNaN(m)) subjSubs.push({ name: n, max: m });
   });
 }
@@ -3715,6 +3755,45 @@ if (addSubtopicBtn) {
       </div>
     </div>
 
+<!-- Discipline (computed from Attendance + Discipline Register) -->
+<div style="display:flex; align-items:center; gap:8px; margin:10px 0 8px 0;">
+  <input type="checkbox" class="sub-disc-toggle" style="margin:0;" />
+  <label  style="font-weight:600; margin:0;">Use Discipline (subject)</label>
+</div>
+
+<div class="sub-disc-config" style="display:none; margin:6px 0 12px 0; padding:10px; border:1px solid #e0ecfb; border-radius:8px; background:#f9fcff;">
+
+  <div style="display:flex; align-items:center; gap:10px; margin-bottom:9px;">
+    <label style="min-width:140px;">Discipline Max</label>
+    <input class="sub-disc-max"
+           type="number"
+           min="0.5"
+           max="200"
+           step="0.5"
+           placeholder="e.g., 10 or 5"
+           style="width:120px; padding:8px; border-radius:6px; border:1px solid #c7d7ea; background:#fff;" />
+  </div>
+
+  <div style="display:flex; align-items:center; gap:10px; margin-bottom:9px;">
+    <label style="min-width:140px;">From Date</label>
+    <input class="sub-disc-from"
+           type="date"
+           style="width:160px; padding:8px; border-radius:6px; border:1px solid #c7d7ea; background:#fff;" />
+  </div>
+
+  <div style="display:flex; align-items:center; gap:10px;">
+    <label style="min-width:140px;">To Date</label>
+    <input class="sub-disc-to"
+           type="date"
+           style="width:160px; padding:8px; border-radius:6px; border:1px solid #c7d7ea; background:#fff;" />
+  </div>
+
+  <div style="font-size:0.85em; color:#666; margin-top:8px; line-height:1.45;">
+    Auto-calculated from Attendance, Homework, Late, No Uniform and No Sign
+    only for the selected date range.
+  </div>
+</div>
+
     <div data-subtopics-wrap style="display:flex;flex-direction:column;gap:6px;"></div>
     <div><button type="button" class="option-btn add-subtopic" style="margin-top:6px;">+ Add Subtopic</button></div>
     <div style="font-size:.85em;color:#666; margin-top:4px;">If subtopics are added, this subject’s total is derived from their sum.</div>
@@ -3892,10 +3971,51 @@ if (subIntDD && subIntSel && subIntList){
   btnTgl.onclick = () => { panel.style.display = (panel.style.display === 'none' || panel.style.display === '') ? 'block' : 'none'; };
   btnAdd.onclick = () => addSubtopicRow();
 
+  const discToggle = panel.querySelector('.sub-disc-toggle');
+  const discBox = panel.querySelector('.sub-disc-config');
+  const syncDiscipline = () => {
+    discBox.style.display = discToggle.checked ? 'block' : 'none';
+  };
+  discToggle.addEventListener('change', syncDiscipline);
   if (Array.isArray(subtopics) && subtopics.length) {
     panel.style.display = 'block';
-    subtopics.forEach(st => addSubtopicRow(st?.name || '', (st?.max ?? '').toString()));
+    const savedDiscipline = subtopics.find(st => st?.computed === true &&
+      String(st.name || '').trim().toLowerCase() === 'discipline');
+    if (savedDiscipline) {
+      discToggle.checked = true;
+      panel.querySelector('.sub-disc-max').value = savedDiscipline.max ?? '';
+      panel.querySelector('.sub-disc-from').value = savedDiscipline.fromDate || '';
+      panel.querySelector('.sub-disc-to').value = savedDiscipline.toDate || '';
+    }
+    const savedInternal = subtopics.find(st => st?.computed === true &&
+      String(st.name || '').trim().toLowerCase() === 'internal');
+    if (savedInternal && subIntToggle && subIntBox && subIntList) {
+      subIntToggle.checked = true;
+      subIntBox.style.display = 'block';
+      panel.querySelector('.sub-int-max').value = savedInternal.max ?? '';
+      const ids = (Array.isArray(savedInternal.sources) ? savedInternal.sources : []).map(String);
+      for (const id of ids) {
+        let input = Array.from(subIntList.querySelectorAll('input[type="checkbox"]')).find(c => c.value === id);
+        if (!input) {
+          const label = document.createElement('label');
+          label.className = 'dropdown-option';
+          input = document.createElement('input');
+          input.type = 'checkbox';
+          input.value = id;
+          input.dataset.name = id;
+          label.append(input, document.createTextNode(id));
+          subIntList.appendChild(label);
+        }
+        input.checked = true;
+      }
+      _subIntUpdateText();
+    }
+    subtopics.forEach(st => {
+      if (st?.computed === true && ['discipline', 'internal'].includes(String(st.name || '').trim().toLowerCase())) return;
+      addSubtopicRow(st?.name || '', (st?.max ?? '').toString());
+    });
   }
+  syncDiscipline();
 }
 
     if (addSubjectBtn) {
@@ -4185,11 +4305,51 @@ if (subtopicsMode === 'custom' && wrap) {
       });
     }
   }
-  // 2) Manual subtopics
+  // 2) Subject-level Discipline (computed)
+  const discEnabled = div.querySelector('.sub-disc-toggle')?.checked;
+  if (discEnabled) {
+    const disciplineMax = Number(div.querySelector('.sub-disc-max')?.value);
+    const fromDate = (div.querySelector('.sub-disc-from')?.value || '').trim();
+    const toDate = (div.querySelector('.sub-disc-to')?.value || '').trim();
+    if (!Number.isFinite(disciplineMax) || disciplineMax < 0.5 || disciplineMax > 200 || !Number.isInteger(disciplineMax * 2)) {
+      subjectConfigError = (subjName || 'Subject') + ': Enter a valid Discipline Max (0.5–200, in steps of 0.5).';
+      return;
+    }
+    if (!fromDate || !toDate || fromDate > toDate) {
+      subjectConfigError = (subjName || 'Subject') + ': Select a valid From Date and To Date for Discipline.';
+      return;
+    }
+    subjSubs.push({
+      name: 'Discipline',
+      max: disciplineMax,
+      computed: true,
+      computeRule: 'discipline_date_range_v1',
+      fromDate: fromDate,
+      toDate: toDate,
+
+     weights: {
+        attendance: 50,
+        homework: 25,
+        regularity: 25
+      },
+
+      rules: {
+        homeworkDefaultsForZero: 12,
+        lateDeduction: 0.25,
+        lateOverThresholdDeduction: 0.50,
+        lateThresholdMinutes: 15,
+        noUniformDeduction: 0.50,
+        noSignDeduction: 0.25,
+        regularityBase: 3
+      }
+    });
+  }
+  // 3) Manual subtopics
   wrap.querySelectorAll('[data-subtopic-row]').forEach(r => {
     const n = r.querySelector('input[data-subtopic-name]')?.value.trim();
     const mRaw = r.querySelector('input[data-subtopic-max]')?.value;
     const m = parseFloat(mRaw);
+    if (discEnabled && String(n || '').toLowerCase() === 'discipline') return;
     if (n && !Number.isNaN(m)) subjSubs.push({ name: n, max: m });
   });
 }
@@ -4801,6 +4961,45 @@ fetchEffectiveExams(currentClassId, currentClassName, { forceRefresh: true }).th
       </div>
     </div>
 
+<!-- Discipline (computed from Attendance + Discipline Register) -->
+<div style="display:flex; align-items:center; gap:8px; margin:10px 0 8px 0;">
+  <input type="checkbox" class="sub-disc-toggle" style="margin:0;" />
+  <label  style="font-weight:600; margin:0;">Use Discipline (subject)</label>
+</div>
+
+<div class="sub-disc-config" style="display:none; margin:6px 0 12px 0; padding:10px; border:1px solid #e0ecfb; border-radius:8px; background:#f9fcff;">
+
+  <div style="display:flex; align-items:center; gap:10px; margin-bottom:9px;">
+    <label style="min-width:140px;">Discipline Max</label>
+    <input class="sub-disc-max"
+           type="number"
+           min="0.5"
+           max="200"
+           step="0.5"
+           placeholder="e.g., 10 or 5"
+           style="width:120px; padding:8px; border-radius:6px; border:1px solid #c7d7ea; background:#fff;" />
+  </div>
+
+  <div style="display:flex; align-items:center; gap:10px; margin-bottom:9px;">
+    <label style="min-width:140px;">From Date</label>
+    <input class="sub-disc-from"
+           type="date"
+           style="width:160px; padding:8px; border-radius:6px; border:1px solid #c7d7ea; background:#fff;" />
+  </div>
+
+  <div style="display:flex; align-items:center; gap:10px;">
+    <label style="min-width:140px;">To Date</label>
+    <input class="sub-disc-to"
+           type="date"
+           style="width:160px; padding:8px; border-radius:6px; border:1px solid #c7d7ea; background:#fff;" />
+  </div>
+
+  <div style="font-size:0.85em; color:#666; margin-top:8px; line-height:1.45;">
+    Auto-calculated from Attendance, Homework, Late, No Uniform and No Sign
+    only for the selected date range.
+  </div>
+</div>
+
     <div data-subtopics-wrap style="display:flex;flex-direction:column;gap:6px;"></div>
     <div><button type="button" class="option-btn add-subtopic" style="margin-top:6px;">+ Add Subtopic</button></div>
     <div style="font-size:.85em;color:#666; margin-top:4px;">If subtopics are added, this subject’s total is derived from their sum.</div>
@@ -5013,10 +5212,51 @@ if (subIntDD && subIntSel && subIntList){
   btnTgl.onclick = () => { panel.style.display = (panel.style.display === 'none' || panel.style.display === '') ? 'block' : 'none'; };
   btnAdd.onclick = () => addSubtopicRow();
 
+  const discToggle = panel.querySelector('.sub-disc-toggle');
+  const discBox = panel.querySelector('.sub-disc-config');
+  const syncDiscipline = () => {
+    discBox.style.display = discToggle.checked ? 'block' : 'none';
+  };
+  discToggle.addEventListener('change', syncDiscipline);
   if (Array.isArray(subtopics) && subtopics.length) {
     panel.style.display = 'block';
-    subtopics.forEach(st => addSubtopicRow(st?.name || '', (st?.max ?? '').toString()));
+    const savedDiscipline = subtopics.find(st => st?.computed === true &&
+      String(st.name || '').trim().toLowerCase() === 'discipline');
+    if (savedDiscipline) {
+      discToggle.checked = true;
+      panel.querySelector('.sub-disc-max').value = savedDiscipline.max ?? '';
+      panel.querySelector('.sub-disc-from').value = savedDiscipline.fromDate || '';
+      panel.querySelector('.sub-disc-to').value = savedDiscipline.toDate || '';
+    }
+    const savedInternal = subtopics.find(st => st?.computed === true &&
+      String(st.name || '').trim().toLowerCase() === 'internal');
+    if (savedInternal && subIntToggle && subIntBox && subIntList) {
+      subIntToggle.checked = true;
+      subIntBox.style.display = 'block';
+      panel.querySelector('.sub-int-max').value = savedInternal.max ?? '';
+      const ids = (Array.isArray(savedInternal.sources) ? savedInternal.sources : []).map(String);
+      for (const id of ids) {
+        let input = Array.from(subIntList.querySelectorAll('input[type="checkbox"]')).find(c => c.value === id);
+        if (!input) {
+          const label = document.createElement('label');
+          label.className = 'dropdown-option';
+          input = document.createElement('input');
+          input.type = 'checkbox';
+          input.value = id;
+          input.dataset.name = id;
+          label.append(input, document.createTextNode(id));
+          subIntList.appendChild(label);
+        }
+        input.checked = true;
+      }
+      _subIntUpdateText();
+    }
+    subtopics.forEach(st => {
+      if (st?.computed === true && ['discipline', 'internal'].includes(String(st.name || '').trim().toLowerCase())) return;
+      addSubtopicRow(st?.name || '', (st?.max ?? '').toString());
+    });
   }
+  syncDiscipline();
 }
      if (exam.subjects && Array.isArray(exam.subjects)) {
    exam.subjects.forEach(subj => addSubjectField(
