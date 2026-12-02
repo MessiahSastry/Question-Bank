@@ -28,6 +28,8 @@ Only the latest matching PDF can be accepted for a review. Queued jobs resolve t
 
 Statuses: Awaiting Question Paper, Pending Review, Question Paper Updated, Queued for Review, Reviewing, Clearer Images Required, Completed, Review Interrupted. Status and mark totals are derived from persisted records, not optimistic UI counters.
 
+A running review shows its review-computer last-contact time. This records connection activity; marking progress is available on the laptop at `http://127.0.0.1:14551`. Stopping or updating the program can leave a run claimed until its ten-minute lease expires. Expired or missing leases display **Review Interrupted**, with **Restart Interrupted Review** for the uploader or Academic In-charge. Restarting queues the existing saved pages without changing the script revision or requiring another upload. Active runs and completed reports cannot be restarted through this action. The transaction invalidates the earlier claim, so late heartbeats or results cannot overwrite the restarted run. Automatic worker polling also reclaims expired and legacy missing-lease jobs. These recovery controls work with existing workers; no worker update is required for them.
+
 ## Backend deployment
 
 The new HTML/JS is hosted with the existing GitHub Pages site. The authenticated submission service is an isolated Firebase HTTP function in the existing school project, at:

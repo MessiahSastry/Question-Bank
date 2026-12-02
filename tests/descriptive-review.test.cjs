@@ -911,6 +911,51 @@ test("a pending recheck refuses changed source images, paper or model settings",
  assert.equal(failed.status,"failed");assert.match(failed.failure,/full review/);
 });
 
+test("expired reviews expose recovery and restart once with the same saved pages and revision",async t=>{
+ const f=await pendingFixture(t),old=f.get(f.original.id);
+ old.status="reviewing";old.claim="old-claim";old.workerId=f.workerId;old.leaseUntil=Date.now()-1000;old.attempts=3;delete old.report;f.put(old);
+ const shown=(await f.call("")).value.submission;
+ assert.equal(shown.status,"reviewing");assert.equal(shown.displayStatus,"failed");assert.equal(shown.reviewLeaseExpired,true);
+ assert.equal(shown.reviewLastContactAt,old.leaseUntil-10*60000);
+ const listed=(await f.rootCall("/submissions?status=failed")).value.submissions;
+ assert.equal(listed.length,1);assert.equal(listed[0].reviewLeaseExpired,true);
+ assert.equal((await f.call("/recover","other",{revision:1})).status,403);
+ assert.equal((await f.call("/recover","teacher",{revision:0})).status,409);
+ const attempts=await Promise.all([f.call("/recover","teacher",{revision:1}),f.call("/recover","teacher",{revision:1})]);
+ assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);
+ const queued=(await f.call("")).value.submission;
+ assert.equal(queued.status,"queued");assert.equal(queued.revision,1);assert.equal(queued.attempts,0);
+ assert.deepEqual(queued.pages,old.pages);assert.equal(queued.paperId,old.paperId);assert.equal(queued.requestedModel,old.requestedModel);
+ assert.equal(queued.claim,undefined);assert.equal(queued.leaseUntil,undefined);
+ assert.equal((await f.call("/history")).value.versions.length,0);
+ assert.deepEqual((await f.call("/pages/0")).value,f.jpeg);
+ assert.equal((await f.rootCall("/worker/jobs/"+old.id+"/heartbeat",f.credential,{claim:"old-claim"})).status,409);
+ const job=(await f.rootCall("/worker/poll",f.credential,{})).value.job;
+ assert.equal(job.id,old.id);assert.equal(job.attempts,1);assert.notEqual(job.claim,"old-claim");
+ for(const route of ["heartbeat","complete","fail"])
+  assert.equal((await f.rootCall("/worker/jobs/"+old.id+"/"+route,f.credential,{claim:"old-claim",model:"test-model",report,message:"old failure"})).status,409,"A late "+route+" from the stopped run cannot change the new claim");
+ assert.equal((await f.rootCall("/worker/jobs/"+old.id+"/heartbeat",f.credential,{claim:job.claim})).status,200);
+ const active=(await f.call("")).value.submission;
+ assert.equal(active.displayStatus,"reviewing");assert.equal(active.reviewLeaseExpired,false);
+ assert(Date.now()-active.reviewLastContactAt<5000);
+ assert.equal((await f.call("/recover","owner",{revision:1})).status,409,"A current heartbeat protects an active run");
+});
+
+test("a missing lease is recoverable and a completed report cannot be restarted through recovery",async t=>{
+ for(const missing of [undefined,null]){
+  const f=await pendingFixture(t),old=f.get(f.original.id);old.status="reviewing";old.leaseUntil=missing;old.attempts=0;delete old.report;f.put(old);
+  assert.equal((await f.call("")).value.submission.reviewLeaseExpired,true);
+  const job=(await f.rootCall("/worker/poll",f.credential,{})).value.job;
+  assert.equal(job.id,old.id,"The worker automatically reclaims legacy jobs with no valid lease");
+ }
+ const f=await pendingFixture(t),before=(await f.call("")).value.submission;
+ assert.equal((await f.call("/recover","owner",{revision:1})).status,409);
+ assert.deepEqual((await f.call("")).value.submission.report,before.report);
+ const active=f.get(f.original.id);active.status="reviewing";active.leaseUntil=Date.now()+600000;delete active.report;f.put(active);
+ assert.equal((await f.call("/recover","teacher",{revision:1})).status,409);
+ assert.equal(f.get(active.id).leaseUntil,active.leaseUntil);
+});
+
 test("Add Pages retains existing images, student, owner, paper set and earlier report",async t=>{
   const f=await appendFixture(t);
   assert.equal((await f.call("/pages","other",f.upload())).status,403);
