@@ -382,6 +382,7 @@ function validateReport(raw, rubric, pageCount) {
       maxMarks: expected.maxMarks,
       counted: q.counted,
       aiMarks,
+      reviewPending: aiMarks !== null && q.reviewPending === true,
       teacherMarks,
       pages: [...new Set(q.pages)],
       reason: expected.requiresManual ? text(("Question-paper content or marking criteria require manual verification. "+expected.criteria).slice(0,6000),6000) : text(q.reason, 6000),
@@ -404,7 +405,7 @@ function validateReport(raw, rubric, pageCount) {
   if (counted.reduce((s, q) => s + q.maxMarks, 0) > rubric.maxTotal + 0.001)
     fail("Counted maximum exceeds the paper maximum.");
   const assessmentUnavailable = !counted.length || counted.every(q=>q.aiMarks===null);
-  const provisional = assessmentUnavailable || rubric.coverageIncomplete === true || counted.some((q) => q.aiMarks === null);
+  const provisional = assessmentUnavailable || rubric.coverageIncomplete === true || counted.some((q) => q.aiMarks === null || q.reviewPending);
   return {
     questions,
     maxTotal: rubric.maxTotal,

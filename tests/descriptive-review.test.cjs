@@ -936,3 +936,13 @@ test("all unscored answers are unavailable, while genuine assessed zero remains 
  assert.equal(zero.aiTotal,0);
  assert.equal(zero.assessmentUnavailable,false);
 });
+
+test("retained initial marks remain provisional until senior verification",()=>{
+ const verified=C.validateRubric(rubric);
+ const raw={...report,questions:report.questions.map((q,i)=>({...q,reviewPending:i===0}))};
+ const result=C.validateReport(raw,verified,1);
+ assert.equal(result.questions[0].reviewPending,true);
+ assert.equal(result.aiTotal,null);
+ assert.equal(result.provisional,true);
+ assert.equal(result.assessmentUnavailable,false);
+});

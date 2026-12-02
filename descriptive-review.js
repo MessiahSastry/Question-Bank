@@ -35,6 +35,7 @@
     reviewing: "Reviewing",
     needs_images: "Clearer Images Required",
     completed: "Completed",
+    verification_required: "Verification Required",
     paper_updated: "Question Paper Updated",
     failed: "Review Interrupted",
   };
@@ -801,7 +802,7 @@
         if (c[k]) q[k] = c[k];
     const data = await request("/submissions?" + new URLSearchParams(q));
     if (generation !== S.queueRequest) return;
-    S.submissions = data.submissions;
+    S.submissions = data.submissions.map(r=>r.status==="completed" && r.report && !r.paperOutdated && (r.report.provisional||noVerifiedMarks(r.report)) ? {...r,displayStatus:"verification_required"} : r);
     if (!S.pages.length && S.paperScope === scope(ctx()) && !S.paperLoading && ctx().studentId && !ctx().paperSet) selectStudentSet(true);
     renderQueue();
   }
@@ -809,7 +810,7 @@
     const all = S.submissions;
     const count = (k) => all.filter((r) => r.displayStatus === k).length;
     $("stats").innerHTML =
-      `<span class="stat">Submitted: ${all.length}</span><span class="stat">Pending: ${count("pending") + count("awaiting_paper") + count("paper_updated")}</span><span class="stat">In progress: ${count("queued") + count("reviewing")}</span><span class="stat">Completed: ${count("completed")}</span>`;
+      `<span class="stat">Submitted: ${all.length}</span><span class="stat">Pending: ${count("pending") + count("awaiting_paper") + count("paper_updated")}</span><span class="stat">In progress: ${count("queued") + count("reviewing")}</span><span class="stat">Verification required: ${count("verification_required")}</span><span class="stat">Completed: ${count("completed")}</span>`;
     const rows = all.filter(
       (r) => !$("status").value || r.displayStatus === $("status").value,
     );
@@ -949,7 +950,7 @@
             data.versions
               .map(
                 (v, i) =>
-                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>Review marks: ${noVerifiedMarks(v.report) ? "Assessment unavailable — no marks awarded yet" : esc(v.report.aiTotal ?? v.report.aiSubtotal) + " / " + esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
+                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(v.status==="completed"&&v.report&&(v.report.provisional||noVerifiedMarks(v.report))?"Verification Required":statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>Review marks: ${noVerifiedMarks(v.report) ? "Assessment unavailable — no marks awarded yet" : esc(v.report.aiTotal ?? v.report.aiSubtotal) + " / " + esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
               )
               .join("") || "<p>No previous versions.</p>";
           $("historyContent").onclick = run((event) => {
@@ -1015,13 +1016,13 @@
         (r.printedPaperTotal != null ? "<p>Printed examination maximum: <strong>" + esc(r.printedPaperTotal) + "</strong>" + (r.printedWrittenMaximum != null && r.printedWrittenMaximum !== r.printedPaperTotal ? " · Written-assessment maximum: " + esc(r.printedWrittenMaximum) : "") + "</p>" : "") +
         (r.coverageIncomplete ? "<p>Assessed-question maximum: " + esc(r.maxTotal) + ". The examination maximum or question coverage requires verification. This is not a final examination score." +
           (r.printedPaperTotal == null && r.printedDescriptiveTotal != null ? " Printed written-assessment maximum: " + esc(r.printedDescriptiveTotal) + "." : "") + "</p>"
-          : noVerifiedMarks(r) ? "<p>All counted answers remain unscored. This is not a zero score.</p>" : r.provisional ? "<p>Unscored answers remain. This is a provisional subtotal.</p>" : "") + "</div>",
+          : noVerifiedMarks(r) ? "<p>All counted answers remain unscored. This is not a zero score.</p>" : r.provisional ? "<p>Unscored answers or pending examiner checks remain. This is a provisional subtotal.</p>" : "") + "</div>",
       r.coverageIncomplete ? '<h3>Question-paper discrepancies — verification required</h3>' + list(r.paperIssues) : "",
       "<p>" + esc(noVerifiedMarks(r) ? "All identified counted questions remain unscored. Verify the question-paper and answer evidence before finalising marks." : aiNarrative(r.summary)) + "</p><h3>Question-wise assessment</h3>",
       '<table><colgroup><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:70%"></colgroup>',
       "<thead><tr><th>Q.</th><th>Max.</th><th>Marks</th><th>Explanation and evidence</th></tr></thead><tbody>",
       (!r.questions.length ? '<tr><td colspan="4">No reliably identifiable questions. No assessment marks assigned.</td></tr>' : "") + r.questions.map((q) => "<tr><td>" + esc(q.number) + (q.counted ? "" : " (not counted)") +
-        "</td><td>" + esc(q.maxMarks) + "</td><td>" + esc(q.aiMarks ?? "Unscored") +
+        "</td><td>" + esc(q.maxMarks) + "</td><td>" + esc(q.aiMarks ?? "Unscored") + (q.reviewPending ? " (provisional)" : "") +
         "</td><td>" + esc(reviewText(q.reason)) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") +
         "<br><small>Page(s): " + esc(q.pages.join(", ") || "Not located") + "</small></td></tr>").join(""),
       "</tbody></table><h3>Student’s strengths</h3>", list(r.strengths),
@@ -1047,7 +1048,7 @@
       "</td><td>" + (noVerifiedMarks(r.report) ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) +
       "</td></tr>").join("");
     $("reportContent").innerHTML = "<h2>St. Patrick’s School</h2><h3>Combined Descriptive Review · " + esc(ctx().year) +
-      "</h3><p>" + rows.length + " completed student review(s). This compilation includes the currently filtered submissions.</p>" +
+      "</h3><p>" + rows.length + " student review report(s). This compilation includes the currently filtered submissions.</p>" +
       "<table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>Review marks</th></tr></thead><tbody>" + summary +
       "</tbody></table>" + rows.map((r) => '<section style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report) + "</section>").join("");
     S.currentReport = { context: { examName: "Combined_Review", className: ctx().year, sectionName: "", subject: "", roll: "" } };

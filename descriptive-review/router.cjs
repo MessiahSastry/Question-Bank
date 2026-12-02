@@ -214,7 +214,7 @@ module.exports = function createReviewRouter({
     if (script.report && script.paperId && !matchesPaper(script, paper)) {
       const original = await read(script.paperId);
       if (original?.archivedAt) {
-        return { paperArchived: true, paperOutdated: script.paperRevision !== original.revision, displayStatus: script.status };
+        return { paperArchived: true, paperOutdated: script.paperRevision !== original.revision, displayStatus: script.status === "completed" && reportNeedsVerification(script.report) ? "verification_required" : script.status };
       }
     }
     return { ...paperState(script, paper), paperArchived: false };
@@ -222,11 +222,15 @@ module.exports = function createReviewRouter({
   function matchesPaper(script, paper) {
     return !!paper && script.paperId === paper.id && script.paperRevision === paper.revision;
   }
+  function reportNeedsVerification(report) {
+    return !!report && (report.assessmentUnavailable === true || report.provisional === true || (Array.isArray(report.questions) && !report.questions.some(q=>q.counted && q.aiMarks!=null)));
+  }
   function paperState(script, paper) {
     const paperOutdated = !!script.report && !matchesPaper(script, paper);
     let displayStatus = script.status;
     if (script.status === "pending" && !paper) displayStatus = "awaiting_paper";
     if (script.status === "completed" && paperOutdated) displayStatus = "paper_updated";
+    else if(script.status==="completed" && reportNeedsVerification(script.report)) displayStatus="verification_required";
     return { paperOutdated, displayStatus };
   }
   function resetForPaper(script, paper) {

@@ -358,3 +358,21 @@ test("visual paper evidence refuses omitted or reordered pages",async()=>{
  assert.throws(()=>paperImageEvidence({...valid,pages:valid.pages.slice(0,1)}),/coverage is incomplete/);
  assert.throws(()=>paperImageEvidence({...valid,pages:[...valid.pages].reverse()}),/Invalid rendered/);
 });
+
+test("senior examiner partial batches preserve accepted records and retry only unresolved IDs",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ const rows=Array.from({length:12},(_,i)=>({number:String(i+1),maxMarks:2,choiceGroup:null,question:"Question "+(i+1),criteria:"Two marks"}));
+ const rubric={maxTotal:24,choiceGroups:[],questions:rows,paperReview:[]};
+ const initial=rows.map(q=>({number:q.number,counted:true,aiMarks:1,pages:[1],reason:"Initial valid partial credit",evidence:"Visible answer "+q.number,mappingStatus:"numbered",matchBasis:"Correct number and content"}));
+ const verified=q=>({...q,aiMarks:2,reason:"Verified full credit"});
+ const outputs=[{questions:initial},{questions:initial.slice(0,5).map(verified)},{questions:[verified(initial[5])]},{questions:initial.slice(6,11).map(verified)},{questions:[]}];
+ const requests=[];
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV6:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
+ assert.equal(result.questions.filter(q=>q.aiMarks===2).length,11);
+ assert.equal(result.questions[11].aiMarks,1);
+ assert.equal(result.questions[11].reviewPending,true);
+ assert.match(result.summary,/Provisional subtotal: 23 \/ 24/);
+ assert(requests[2][0].text.includes('exact target question IDs only: ["6"]'));
+ assert(requests[4][0].text.includes('exact target question IDs only: ["12"]'));
+ assert.equal(outputs.length,0);
+});

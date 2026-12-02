@@ -409,42 +409,108 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   });
   const targetedGroups = new Set(firstTargets.map(q=>rubric.questions.find(x=>x.number===q.number).choiceGroup).filter(Boolean));
   const targets = mappingSweep ? graded.questions : graded.questions.filter(q=>firstTargets.includes(q)||targetedGroups.has(rubric.questions.find(x=>x.number===q.number).choiceGroup));
-  let wholeScriptVerified=false;
-  if (targets.length) {
-    progress(mappingSweep?"Matching numbered and unnumbered answers across the complete script":badGroups.size?"Rechecking internal choices against original answer images":"Senior examiner verification of uncertain and deducted marks");
-    const requiresAll = mappingSweep || targets.some(q => q.aiMarks === null || q.aiMarks === 0 || !q.pages.length || q.needsVerification) || (rubric.choiceGroups || []).length > 0;
-    const indices = requiresAll ? all : [...new Set(targets.flatMap(q=>q.pages.flatMap(n=>[n-2,n-1,n]).filter(i=>i>=0 && i<images.length)))].sort((a,b)=>a-b);
-    const moderated = await run([
-      t(`Act as a senior subject examiner. Independently re-examine the supplied ORIGINAL ANSWER IMAGES for the target questions, not merely the initial review. The page labels retain the original page numbers. Apply the mandatory answer-mapping rules: ${ANSWER_MAPPING_RULES} When all questions are targeted, reconcile the entire script against all questions, allowing reassignment where supported by the content; remove duplicate credit. Verify marks, handwriting, alternatives, partial credit, missed answers, question mapping, conceptual accuracy and justified deductions. For grouped main questions, independently verify every compulsory subpart and its fractional or whole marks, state subpart-wise results in the reason, and sum them within the main-question maximum. Give full marks where all essential requirements are met; retain valid deductions and do not inflate marks. Reconsider zeros carefully, and keep null if the evidence remains insufficient. If the supplied images are insufficient, request additional original pages by returning {"needsAllPages":true} rather than guessing. Return revised complete records for the target questions only, in {"questions":[{"number":"target question number","counted":true,"aiMarks":0,"pages":[1],"reason":"specific verified credit and deductions","evidence":"brief visible evidence","needsVerification":false,"mappingStatus":"numbered","numberingIssue":"none","matchBasis":"specific evidence","allPagesChecked":true,"unmatchedWorkChecked":true}]}. For every targeted choice group, ALL alternatives and original pages are supplied. Independently locate all attempted alternatives; determine which answer or answers the examination permits counting. Follow the printed excess-attempt rule; only when no rule is specified use the best valid permitted attempts consistently. Return exactly requiredCount counted=true members of each group, including unattempted slots when fewer are attempted. Never count both sides of an OR pair. Do not alter other groups. If the choice cannot be resolved from visible evidence, return null marks for the affected alternatives rather than guessing. All mandatory questions must have counted=true. Academic context: ${context}\n${SUBJECTS}\nRubric: ${JSON.stringify(rubric)}\nTarget questions: ${JSON.stringify(targets.map(q=>q.number))}\nInitial scores and evidence (not a transcript, not authoritative): ${JSON.stringify(graded.questions)}`),
-      ...imageEvidence(indices)
-    ]);
-    let checked = moderated;
-    let suppliedAll = requiresAll || indices.length===all.length;
-    if (checked?.needsAllPages === true && !requiresAll) {
-      suppliedAll=true;
-      progress("Checking complete original script for unresolved evidence");
-      checked = await run([
-        t(`Complete the senior examiner verification directly from all original answer images. Reassess only these target questions: ${JSON.stringify(targets.map(q=>q.number))}. Apply the mandatory answer-mapping rules: ${ANSWER_MAPPING_RULES} Preserve counted flags, independently check the solution, visible work and partial credit; return null if fair scoring is impossible. Return {"questions":[{"number":"target number","counted":true,"aiMarks":0,"pages":[1],"reason":"verified reason","evidence":"visible evidence","mappingStatus":"numbered","numberingIssue":"none","matchBasis":"specific evidence","allPagesChecked":true,"unmatchedWorkChecked":true}]}. Context: ${context}\n${SUBJECTS}\nRubric: ${JSON.stringify(rubric)}\nInitial assessment: ${JSON.stringify(graded.questions)}`),
-        ...imageEvidence(all)
-      ]);
+  // Keep OR/answer-any-N groups atomic; ordinary questions are independent units.
+  // Each request has a small output target, while all original images are available
+  // when mapping, omissions or choices need examination.
+  const wholeVerified=new Set(), pending=new Set();
+  const original=new Map(graded.questions.map(q=>[q.number,{...q}]));
+  const byNumber=new Map(rubric.questions.map(q=>[q.number,q]));
+  const unitGroups=new Map(), units=[];
+  for(const q of targets){
+    const g=byNumber.get(q.number).choiceGroup;
+    if(!g){units.push([q.number]);continue;}
+    if(!unitGroups.has(g)){const u=[];unitGroups.set(g,u);units.push(u);}
+    unitGroups.get(g).push(q.number);
+  }
+  const batches=[];
+  for(const u of units){
+    const last=batches[batches.length-1];
+    if(last&&last.flat().length+u.length<=6)last.push(u);else batches.push([u]);
+  }
+  function validRecord(q,id,indices){
+    if(!q||q.number!==id||typeof q.counted!=="boolean")return false;
+    const expected=byNumber.get(id);
+    try{
+      validateVisualResult({questions:[q]},{questions:[expected],choiceGroups:[]},images.length,{checkChoices:false});
+      return q.pages.every(n=>indices.includes(n-1))&&(!mandatory(q)||q.counted);
+    }catch{return false;}
+  }
+  function validUnit(rows,u,indices){
+    if(!Array.isArray(rows))return null;
+    const selected=[];
+    for(const id of u){
+      const hits=rows.filter(q=>q?.number===id);
+      if(hits.length!==1||!validRecord(hits[0],id,indices))return null;
+      selected.push(hits[0]);
     }
-    const ids = new Set(targets.map(q=>q.number));
-    if (!Array.isArray(checked?.questions) || checked.questions.length !== ids.size || new Set(checked.questions.map(q=>q?.number)).size !== ids.size || checked.questions.some(q=>!ids.has(q?.number))) {
-      // An incomplete moderation response does not turn the initial evidence into final marks.
-      graded.questions=graded.questions.map(q=>ids.has(q.number)?{...q,aiMarks:null,needsVerification:true,reason:"Senior examiner verification was incomplete. Initial assessment: "+q.reason}:q);
-      choiceIssues.push("Senior examiner verification was incomplete for questions "+[...ids].join(", ")+". These marks remain unscored.");
-    } else {
-      const changes = new Map(checked.questions.map(q=>[q.number,q]));
-      try {
-        graded = validateVisualResult({...graded,questions:graded.questions.map(q=>changes.get(q.number)||q).map(q=>mandatory(q)?{...q,counted:true}:q)},rubric,images.length,{checkChoices:false});
-        wholeScriptVerified=suppliedAll;
-      } catch(e) {
-        graded.questions=graded.questions.map(q=>ids.has(q.number)?{...q,aiMarks:null,mappingStatus:"uncertain",reason:"Examiner verification could not validate the returned assessment. Initial observation: "+q.reason}:q);
-        choiceIssues.push("Examiner verification was incomplete; affected marks remain unscored.");
-      }
+    const g=byNumber.get(u[0]).choiceGroup;
+    if(g){
+      const rule=rubric.choiceGroups.find(x=>x.id===g);
+      if(!rule||selected.filter(q=>q.counted).length!==rule.requiredCount)return null;
+    }
+    return selected;
+  }
+  function applyRows(rows,indices){
+    const changes=new Map(rows.map(q=>[q.number,q]));
+    graded.questions=graded.questions.map(q=>changes.get(q.number)||q);
+    if(indices.length===all.length)for(const q of rows)wholeVerified.add(q.number);
+  }
+  async function verifyBatch(batch,forceAll=false,retry=false){
+    const ids=batch.flat(),wanted=new Set(ids);
+    const current=graded.questions.filter(q=>wanted.has(q.number));
+    const requiresAll=forceAll||mappingSweep||current.some(q=>q.aiMarks===null||q.aiMarks===0||!q.pages.length||q.needsVerification||byNumber.get(q.number).choiceGroup);
+    const indices=requiresAll?all:[...new Set(current.flatMap(q=>q.pages.flatMap(n=>[n-2,n-1,n]).filter(i=>i>=0&&i<images.length)))].sort((a,b)=>a-b);
+    let checked;
+    try{
+      checked=await run([
+        t(`Act as a senior subject examiner. Independently inspect the ORIGINAL ANSWER IMAGES for these exact target question IDs only: ${JSON.stringify(ids)}. Copy every target ID verbatim, including spaces, parentheses, subparts and original-language OR labels. Do not translate, renumber, combine or omit any target ID; return one record even for an unattempted or unreadable answer. Return only JSON with a questions array. Apply the mandatory answer-mapping rules: ${ANSWER_MAPPING_RULES} Check the entire script when all pages are provided, including unnumbered or wrongly numbered work. Use the global answer-evidence ledger to avoid giving duplicate credit; if work already assigned to another question needs reassignment, state the conflict and keep the affected new score null unless the existing assignment is independently established as distinct. Do not assume upload order equals answer order. Verify all compulsory subparts, fractional marks, valid alternatives, partial credit, calculations, and justified deductions. Give full marks where deserved. Reconsider zero carefully; use null when evidence is insufficient. If only selected pages are supplied and they are insufficient, return {"needsAllPages":true}. Return {"questions":[{"number":"exact target ID","counted":true,"aiMarks":0,"pages":[1],"reason":"specific verified credit and deductions","evidence":"brief visible evidence","needsVerification":false,"mappingStatus":"numbered","numberingIssue":"none","matchBasis":"specific evidence","allPagesChecked":true,"unmatchedWorkChecked":true}]}. For each targeted choice group include ALL alternatives; count exactly the required number following the printed rules, or the best valid permitted attempts if no excess-attempt rule is printed. Never count both sides of one OR pair. Count all mandatory questions. Keep reasons concise but specific. ${retry?"This is a targeted recovery: return every listed record, without repeating already accepted records.":""} Academic context: ${context}\n${SUBJECTS}\nTarget marking criteria: ${JSON.stringify(rubric.questions.filter(q=>wanted.has(q.number)))}\nRelevant choice rules: ${JSON.stringify(rubric.choiceGroups.filter(g=>ids.some(id=>byNumber.get(id).choiceGroup===g.id)))}\nGlobal question list: ${JSON.stringify(rubric.questions.map(q=>({number:q.number,question:q.question,choiceGroup:q.choiceGroup})))}\nGlobal answer-evidence ledger (initial or previously reviewed evidence, not authoritative): ${JSON.stringify(graded.questions.map(q=>({number:q.number,pages:q.pages,evidence:q.evidence,mappingStatus:q.mappingStatus,counted:q.counted})))}\nInitial target assessments: ${JSON.stringify(current)}`),
+        ...imageEvidence(indices)
+      ]);
+    }catch(e){
+      // A failed secondary call must not erase successful batches. No alternate model is used.
+      return batch;
+    }
+    if(checked?.needsAllPages===true&&indices.length!==all.length)return verifyBatch(batch,true,retry);
+    const missing=[];
+    for(const u of batch){
+      const accepted=validUnit(checked?.questions,u,indices);
+      if(accepted)applyRows(accepted,indices);else missing.push(u);
+    }
+    return missing;
+  }
+  function reliableInitial(q){
+    // The initial visual assessment includes its own examiner self-check. Retain
+    // only well-supported, explicitly identified marks; never infer missing work.
+    return q.aiMarks!==null&&!q.needsVerification&&q.mappingStatus==="numbered"&&
+      q.pages.length>0&&typeof q.matchBasis==="string"&&q.matchBasis.trim()&&
+      !["missing","unclear","incorrect"].includes(q.numberingIssue)&&
+      !byNumber.get(q.number).requiresManual&&validRecord(q,q.number,all);
+  }
+  for(let bi=0;bi<batches.length;bi++){
+    progress("Senior examiner verification — batch "+(bi+1)+" of "+batches.length);
+    const unresolved=await verifyBatch(batches[bi]);
+    for(const unit of unresolved){
+      progress("Rechecking unresolved question(s): "+unit.join(", "));
+      const stillMissing=await verifyBatch([unit],true,true);
+      if(!stillMissing.length)continue;
+      const previous=unit.map(id=>original.get(id));
+      const g=byNumber.get(unit[0]).choiceGroup;
+      const choiceOK=!g||!!validUnit(previous,unit,all);
+      const reliable=choiceOK&&previous.filter(q=>q.counted).every(reliableInitial);
+      // If a choice group is unresolved, keep it together: never mix selections
+      // from inconsistent responses or invent a counted alternative.
+      graded.questions=graded.questions.map(q=>{
+        if(!unit.includes(q.number))return q;
+        if(reliable){
+          if(q.counted)pending.add(q.number);
+          return {...q,reason:(q.reason+" Senior examiner response could not be completed; initial visual assessment retained provisionally.").slice(0,6000)};
+        }
+        return {...q,aiMarks:null,needsVerification:true,reason:("Senior examiner verification remains unresolved. Initial assessment: "+q.reason).slice(0,6000)};
+      });
+      choiceIssues.push("Senior examiner verification remains incomplete for "+unit.join(", ")+(reliable?". Reliable initial marks retained provisionally; further verification required.":". Affected marks remain unscored."));
     }
   }
-  graded.questions=graded.questions.map(q=>finishMapping({...q},wholeScriptVerified));
+  graded.questions=graded.questions.map(q=>finishMapping({...q},wholeVerified.has(q.number)));
   // If visual moderation still cannot establish a valid choice, preserve other marks.
   // Required-count slots are structural placeholders ONLY, never guessed credited alternatives.
   for (const group of invalidChoiceGroups(graded,rubric)) {
@@ -458,10 +524,10 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   progress("Validating marks and preparing the final report");
   const questions = graded.questions.map(({needsVerification,mappingStatus,numberingIssue,matchBasis,allPagesChecked,unmatchedWorkChecked,...q})=>{
     const expected=rubric.questions.find(x=>x.number===q.number);
-    return {...q,teacherMarks:null,reason:q.reason.slice(0,6000),...(expected.requiresManual ? {aiMarks:null,reason:("Question-paper content or marking criteria require manual verification. "+expected.criteria).slice(0,6000)} : {})};
+    return {...q,reviewPending:pending.has(q.number)&&q.aiMarks!==null,teacherMarks:null,reason:q.reason.slice(0,6000),...(expected.requiresManual ? {aiMarks:null,reason:("Question-paper content or marking criteria require manual verification. "+expected.criteria).slice(0,6000)} : {})};
   });
   // Deterministic summary avoids a further model call and cannot contradict moderated scores.
-  const counted = questions.filter(q=>q.counted), uncertain = counted.filter(q=>q.aiMarks===null);
+  const counted = questions.filter(q=>q.counted), uncertain = counted.filter(q=>q.aiMarks===null), pendingRows=counted.filter(q=>q.reviewPending);
   const subtotal = Math.round(counted.reduce((sum,q)=>sum+(q.aiMarks??0),0)*100)/100;
   const unavailable = !counted.length || counted.every(q=>q.aiMarks===null);
   const full = counted.filter(q=>q.aiMarks===rubric.questions.find(x=>x.number===q.number).maxMarks);
@@ -471,9 +537,9 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   return {
     rubricVersion: REVIEW_METHODOLOGY, questions, correctionReview:[],
     paperReview:[...(rubric.paperReview || []),...choiceIssues],
-    summary:(unavailable?"Assessment unavailable — no marks awarded yet. All identified counted questions remain unscored; this is not a zero score. ":(rubric.coverageIncomplete?"Provisional assessed-question subtotal: ":uncertain.length?"Provisional subtotal: ":"Review total: ")+subtotal+" / "+rubric.maxTotal+(rubric.coverageIncomplete?" (verified subset only; not the examination total). ":". "))+
+    summary:(unavailable?"Assessment unavailable — no marks awarded yet. All identified counted questions remain unscored; this is not a zero score. ":(rubric.coverageIncomplete?"Provisional assessed-question subtotal: ":(uncertain.length||pendingRows.length)?"Provisional subtotal: ":"Review total: ")+subtotal+" / "+rubric.maxTotal+(rubric.coverageIncomplete?" (verified subset only; not the examination total). ":". "))+
       full.length+" fully credited, "+partial.length+" partially credited, "+zero.length+" zero-mark and "+uncertain.length+" unscored counted question(s)."+
-      (uncertain.length?" Manual verification required for: "+names(uncertain)+".":"")+(choiceIssues.length?" "+choiceIssues.join(" ").slice(0,3000):""),
+      (uncertain.length?" Manual verification required for: "+names(uncertain)+".":"")+(pendingRows.length?" Initial marks retained provisionally pending senior verification for: "+names(pendingRows)+".":"")+(choiceIssues.length?" "+choiceIssues.join(" ").slice(0,3000):""),
     strengths:full.concat(partial).map(q=>"Q"+q.number+": "+q.reason).slice(0,12),
     improvements:partial.concat(zero).map(q=>"Q"+q.number+": "+q.reason).slice(0,12)
   };
