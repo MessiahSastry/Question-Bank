@@ -90,7 +90,8 @@ function validateReviewModels(value) {
     ? text(value.defaultModel, 120) : models[0]?.id || "";
   if (defaultModel && !models.some((m) => m.id === defaultModel))
     fail("The default review model is not in the available model list.");
-  return { models, defaultModel, ready: value.ready === true && models.length > 0 };
+  return { models, defaultModel, ready: value.ready === true && models.length > 0,
+    ...(typeof value.reviewMethodology==="string"&&/^visual-teacher-v\d{1,3}$/.test(value.reviewMethodology)?{reviewMethodology:value.reviewMethodology}:{}) };
 }
 function mergeExams(base, classOverrides, sectionOverrides) {
   const map = new Map(base.map((x) => [x.id, { ...x }]));
@@ -377,8 +378,20 @@ function validateReport(raw, rubric, pageCount) {
       q.pages.some((p) => !Number.isInteger(p) || p < 1 || p > pageCount)
     )
       fail("Invalid supporting page reference.");
+    if(aiMarks>0&&!q.pages.length)fail("Awarded marks require a supporting answer image.");
+    const mappingStatuses=["numbered","content_matched","uncertain","unattempted"],
+      mappingStatus=mappingStatuses.includes(q.mappingStatus)?q.mappingStatus:undefined,
+      issueCodes=["answer_not_located","answer_mapping","unclear_image","missing_page","question_unreadable","subject_fact","choice_selection","verification_incomplete"],
+      short=(key,max)=>typeof q[key]==="string"?q[key].trim().slice(0,max):"";
+    let verificationIssue="none";
+    if(aiMarks===null||q.reviewPending){
+      verificationIssue=issueCodes.includes(q.verificationIssue)?q.verificationIssue:"verification_incomplete";
+      if(expected.requiresManual&&verificationIssue!=="verification_incomplete")
+        verificationIssue=rubric.inventory?.questions?.find(x=>x.number===q.number)?.unreadable?"question_unreadable":"subject_fact";
+      if(expected.requiresManual&&!q.verificationIssue)verificationIssue="subject_fact";
+    }
     const answerReason=text(q.reason,6000),
-      criteriaBlocker="Question-paper content or marking criteria require manual verification. ";
+      criteriaBlocker="Question-paper content or marking criteria remain unverified. ";
     return {
       number: q.number,
       maxMarks: expected.maxMarks,
@@ -387,7 +400,15 @@ function validateReport(raw, rubric, pageCount) {
       reviewPending: aiMarks !== null && q.reviewPending === true,
       teacherMarks,
       pages: [...new Set(q.pages)],
-      reason: expected.requiresManual && !answerReason.startsWith(criteriaBlocker)
+      ...(mappingStatus?{mappingStatus}:{}),
+      numberingIssue:["none","missing","unclear","incorrect","alternative_missing"].includes(q.numberingIssue)?q.numberingIssue:"none",
+      matchBasis:short("matchBasis",1000),
+      verificationIssue,
+      neededEvidence:verificationIssue==="none"?"":short("neededEvidence",1000)||(expected.requiresManual?expected.criteria.slice(0,1000):"The automatic question check remains unresolved."),
+      topic:short("topic",160),
+      creditSummary:short("creditSummary",600),
+      nextStep:short("nextStep",600),
+      reason: expected.requiresManual && !answerReason.startsWith(criteriaBlocker) && !answerReason.startsWith("Question-paper content or marking criteria require manual verification. ")
         ? (criteriaBlocker+expected.criteria+" Answer assessment: "+answerReason).slice(0,6000)
         : answerReason,
       evidence: typeof q.evidence === "string" ? q.evidence.slice(0, 3000) : "",
@@ -412,6 +433,8 @@ function validateReport(raw, rubric, pageCount) {
   const provisional = assessmentUnavailable || rubric.coverageIncomplete === true || counted.some((q) => q.aiMarks === null || q.reviewPending);
   return {
     questions,
+    ...(raw.reviewStrategy?{reviewStrategy:["full","affected_questions"].includes(raw.reviewStrategy)?raw.reviewStrategy:"full"}:{}),
+    ...(Array.isArray(raw.reviewedQuestions)?{reviewedQuestions:[...new Set(raw.reviewedQuestions.filter(id=>typeof id==="string"&&seen.has(id)))].slice(0,200)}:{}),
     maxTotal: rubric.maxTotal,
     ...(rubric.inventory ? {printedPaperTotal:rubric.inventory.printedPaperTotal??null,printedWrittenMaximum:rubric.printedDescriptiveTotal??null,assessedMaximum:rubric.maxTotal} : {}),
     aiSubtotal: sum("aiMarks"),

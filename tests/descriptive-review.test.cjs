@@ -79,6 +79,8 @@ test("review models are validated from the connected account catalog", () => {
   assert.equal(value.models.length, 1);
   assert.equal(value.defaultModel, "future-model");
   assert.equal(value.ready, true);
+  assert.equal(C.validateReviewModels({...value,reviewMethodology:"visual-teacher-v9"}).reviewMethodology,"visual-teacher-v9");
+  assert.equal(C.validateReviewModels({...value,reviewMethodology:"unexpected"}).reviewMethodology,undefined);
   assert.throws(() => C.validateReviewModels({ models: [{ id: "one" }], defaultModel: "unknown" }));
   assert.throws(() => C.validateReviewModels({ models: Array(101).fill({ id: "one" }) }));
   assert.equal(C.validateReviewModels({ models: [], ready: true }).ready, false);
@@ -359,11 +361,11 @@ test("authenticated submission, owner controls, replacement history and complete
     studentId: "s1",
   };
   const jpeg = Buffer.from([255, 216, 255, 1, 2, 3]);
-  function script(c = context, revision = 0) {
+  function script(c = context, revision = 0, photo = jpeg) {
     const f = new FormData();
     f.append("context", JSON.stringify(c));
     f.append("replaceRevision", String(revision));
-    f.append("pages", new Blob([jpeg], { type: "image/jpeg" }), "page.jpg");
+    f.append("pages", new Blob([photo], { type: "image/jpeg" }), "page.jpg");
     return f;
   }
   function paper(c = context, shared = false, revision = 0, content = "question paper") {
@@ -675,9 +677,9 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(upgradedRubric.value.rubricVersion,"visual-teacher-v2");
   assert.deepEqual(upgradedRubric.value.rubric.paperReview,["Clear paper"]);
   const contentRubric={...rubric,printedDescriptiveTotal:12,inventory:{printedPaperTotal:12,separateMarks:0,scopeEvidence:"All questions answered in the booklet",coverageIncomplete:false,choiceGroups:[],questions:rubric.questions.map(({number,maxMarks,choiceGroup})=>({number,maxMarks,choiceGroup}))}};
-  const contentCriteria=await call("/worker/jobs/"+sid+"/rubric",credential,{claim:againJob.claim,rubricVersion:"visual-teacher-v8",rubric:contentRubric});
+  const contentCriteria=await call("/worker/jobs/"+sid+"/rubric",credential,{claim:againJob.claim,rubricVersion:"visual-teacher-v9",rubric:contentRubric});
   assert.equal(contentCriteria.status,200);
-  assert.equal(contentCriteria.value.rubricVersion,"visual-teacher-v8");
+  assert.equal(contentCriteria.value.rubricVersion,"visual-teacher-v9");
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
       claim: job.claim, model: "stale-model", report,
@@ -695,24 +697,30 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/submissions/" + sid + "/history")).value.versions[0].report.aiTotal, 8);
   assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2 })).status, 200);
   const retryJob = (await call("/worker/poll", credential, {})).value.job;
-  assert.equal(retryJob.paper.visualRubricV8.version,"visual-teacher-v8");
+  assert.equal(retryJob.paper.visualRubricV9.version,"visual-teacher-v9");
   const freshReport = structuredClone(report);
   freshReport.questions[0].aiMarks = 2;
   freshReport.summary = "Second independent review.";
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
-      claim: retryJob.claim, model: "test-model-2", report: {...freshReport,rubricVersion:"visual-teacher-v8"},
+      claim: retryJob.claim, model: "test-model-2", report: {...freshReport,rubricVersion:"visual-teacher-v9"},
     })).status,
     200,
   );
   assert.equal((await call("/submissions/" + sid)).value.submission.report.aiTotal, 7);
-  assert.equal((await call("/submissions/" + sid)).value.submission.report.rubricVersion,"visual-teacher-v8");
+  assert.equal((await call("/submissions/" + sid)).value.submission.report.rubricVersion,"visual-teacher-v9");
   assert.equal((await call("/submissions/" + sid)).value.submission.paperOutdated, false);
+  const replacementJpeg=Buffer.from([255,216,255,9,8,7]);
   const replacements = await Promise.all([
-    call("/submissions", "teacher", script(context, 2)),
-    call("/submissions", "teacher", script(context, 2)),
+    call("/submissions", "teacher", script(context, 2,replacementJpeg)),
+    call("/submissions", "teacher", script(context, 2,replacementJpeg)),
   ]);
   assert.deepEqual(replacements.map((r) => r.status).sort(), [201, 409]);
+  assert.deepEqual(Buffer.from((await call("/submissions/"+sid+"/pages/0")).value),replacementJpeg);
+  assert.deepEqual(Buffer.from((await call("/submissions/"+sid+"/versions/2/pages/0")).value),jpeg,"An earlier report opens the original image even after replacement");
+  assert.equal((await call("/submissions/"+sid+"/versions/2/pages/0","other")).status,403);
+  assert.equal((await call("/submissions/"+sid+"/versions/99/pages/0")).status,404);
+  assert.equal((await call("/submissions/"+sid+"/versions/2/pages/99")).status,404);
   assert.equal(
     (await call("/submissions/" + sid + "/history")).value.versions[0].report
       .aiTotal,
@@ -807,17 +815,101 @@ async function appendFixture(t,{status="completed",pageCount=2,existingBytes}={}
   const admin={auth:()=>({verifyIdToken:async token=>{if(!accounts[token])throw Error();return accounts[token];},getUser:async uid=>accounts[uid]}),storage:()=>({bucket:()=>({file:path=>({save:async bytes=>objects.set(path,Buffer.from(bytes)),download:async()=>[objects.get(path)],delete:async()=>objects.delete(path)})})})};
   const app=express();app.use(express.json());app.use("/review",router({express,multer,admin,db,encryptionSecret:secret}));
   const server=app.listen(0,"127.0.0.1");await new Promise(resolve=>server.once("listening",resolve));t.after(()=>server.close());
-  async function call(path,as="teacher",body){
-    const response=await fetch("http://127.0.0.1:"+server.address().port+"/review/submissions/"+id+path,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+as},body});
+  async function rootCall(path,as="teacher",body){
+    const json=body!==undefined&&!(body instanceof FormData);
+    const response=await fetch("http://127.0.0.1:"+server.address().port+"/review"+path,{method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+as,...(json?{"Content-Type":"application/json"}:{})},body:json?JSON.stringify(body):body});
     return {status:response.status,value:response.headers.get("content-type")?.includes("application/json")?await response.json():Buffer.from(await response.arrayBuffer())};
   }
+  const call=(path,as="teacher",body)=>rootCall("/submissions/"+id+path,as,body);
+  function put(record){db.store.set("campusDescriptiveReviewsV1/"+record.id,{kind:record.kind,ownerUid:record.ownerUid||"",status:record.status||"",sealed:box.seal(Buffer.from(JSON.stringify(record)),record.id).toString("base64")});}
+  function get(recordId){const row=db.store.get("campusDescriptiveReviewsV1/"+recordId);return row?JSON.parse(box.open(Buffer.from(row.sealed,"base64"),recordId).toString()):null;}
   function upload(revision=1,count=1,type="image/jpeg"){
     const form=new FormData();form.append("revision",String(revision));
     for(let i=0;i<count;i++)form.append("pages",new Blob([type==="image/jpeg"?jpeg:Buffer.from("%PDF-1.7")],{type}),"added-"+i+".jpg");
     return form;
   }
-  return {call,upload,original,objects,jpeg};
+  return {call,rootCall,put,get,upload,original,objects,jpeg};
 }
+
+test("report validation keeps bounded evidence and revision feedback and rejects marks without images",()=>{
+ const raw=structuredClone(report);Object.assign(raw.questions[0],{mappingStatus:"content_matched",numberingIssue:"alternative_missing",matchBasis:"Distinctive answer content",topic:"Condensation",creditSummary:"Correct state change",nextStep:"Explain cooling"});
+ Object.assign(raw.questions[1],{aiMarks:null,verificationIssue:"missing_page",neededEvidence:"The continuation after page 1 is not visible"});
+ raw.reviewStrategy="affected_questions";raw.reviewedQuestions=["1","1","unrelated"];
+ const saved=C.validateReport(raw,C.validateRubric(rubric),1);
+ assert.equal(saved.questions[0].mappingStatus,"content_matched");
+ assert.equal(saved.questions[0].numberingIssue,"alternative_missing");
+ assert.equal(saved.questions[0].topic,"Condensation");
+ assert.equal(saved.questions[1].verificationIssue,"missing_page");
+ assert.match(saved.questions[1].neededEvidence,/continuation/);
+ assert.deepEqual(saved.reviewedQuestions,["1"]);
+ raw.questions[0].pages=[];
+ assert.throws(()=>C.validateReport(raw,C.validateRubric(rubric),1),/supporting answer image/);
+ raw.questions[0].pages=[1];raw.questions[0].topic="x".repeat(200);raw.questions[1].verificationIssue="invented";
+ const bounded=C.validateReport(raw,C.validateRubric(rubric),1);
+ assert.equal(bounded.questions[0].topic.length,160);
+ assert.equal(bounded.questions[1].verificationIssue,"verification_incomplete");
+});
+
+async function pendingFixture(t){
+ const f=await appendFixture(t),crypto=require("node:crypto"),uuid=crypto.randomUUID(),token="test-worker-token",workerId="worker_"+uuid,credential="worker."+uuid+"."+token;
+ const criteria=C.validateRubric(rubric),paperId=C.key("paper",f.original.context),current=structuredClone(f.original);
+ current.report={...C.validateReport({...report,questions:report.questions.map((q,i)=>({...q,aiMarks:i?null:3,reviewPending:false,mappingStatus:"numbered",matchBasis:"Number and content match"}))},criteria,2),rubricVersion:"visual-teacher-v9"};
+ current.paperId=paperId;current.paperRevision=1;delete current.claim;delete current.leaseUntil;
+ f.put(current);f.put({id:paperId,kind:"paper",ownerUid:"teacher",context:current.context,revision:1,file:{path:"question-paper",type:"application/pdf",name:"paper.pdf"},visualRubricV9:{version:"visual-teacher-v9",rubric:criteria}});
+ f.put({id:workerId,kind:"worker",ownerUid:"owner",tokenHash:crypto.createHash("sha256").update(token).digest("hex"),expiresAt:Date.now()+86400000,lastSeen:Date.now(),modelSelectionSupported:true,models:[{id:"test-model",name:"Test model"}],defaultModel:"test-model",ready:true});
+ return {...f,credential,workerId,paperId,current};
+}
+
+test("pending-question API requires a current worker and protects retained marks on completion",async t=>{
+ const f=await pendingFixture(t),body={revision:1,again:true,pendingOnly:true};
+ assert.equal((await f.call("/review","teacher",body)).status,503,"Older workers cannot run pending-only jobs");
+ const catalog={models:[{id:"test-model",name:"Test model"}],defaultModel:"test-model",ready:true,reviewMethodology:"visual-teacher-v9"};
+ assert.equal((await f.rootCall("/worker/catalog",f.credential,catalog)).status,200);
+ assert.equal((await f.call("/review","other",body)).status,403);
+ assert.equal((await f.call("/review","teacher",{...body,revision:0})).status,409);
+ assert.equal((await f.call("/review","teacher",body)).status,200);
+ assert.equal((await f.call("/history")).value.versions[0].report.aiSubtotal,3);
+ // An older instance publishing again must clear its advertised capability.
+ const {reviewMethodology,...oldCatalog}=catalog;
+ await f.rootCall("/worker/catalog",f.credential,oldCatalog);
+ assert.equal((await f.rootCall("/worker/poll",f.credential,{})).value.job,null);
+ await f.rootCall("/worker/catalog",f.credential,catalog);
+ const job=(await f.rootCall("/worker/poll",f.credential,{})).value.job;
+ assert.equal(job.requiredMethodology,"visual-teacher-v9");
+ assert.equal(job.recheckFromRevision,1);
+ assert.equal(job.recheckBaseline.report.questions[0].aiMarks,3);
+ const result={...report,rubricVersion:"visual-teacher-v9",reviewStrategy:"affected_questions",reviewedQuestions:["2"],questions:report.questions.map((q,i)=>({...q,aiMarks:i?8:4}))};
+ const complete=()=>f.rootCall("/worker/jobs/"+job.id+"/complete",f.credential,{claim:job.claim,model:"test-model",report:result});
+ assert.equal((await complete()).status,409,"Confirmed question 1 may not change outside the recheck scope");
+ result.questions[0].aiMarks=3;result.reviewedQuestions=[];
+ assert.equal((await complete()).status,409,"The pending question must be checked");
+ result.reviewedQuestions=["2"];
+ assert.equal((await complete()).status,200);
+ const after=(await f.call("")).value.submission;
+ assert.equal(after.revision,2);assert.equal(after.report.aiTotal,11);
+ assert.equal(after.report.questions[0].aiMarks,3);
+ assert.equal(after.report.reviewStrategy,"affected_questions");
+ assert.equal((await f.call("/review","teacher",{...body,revision:2})).status,409,"A final report has no pending scope");
+});
+
+test("a pending recheck refuses changed source images, paper or model settings",async t=>{
+ const catalog={models:[{id:"test-model",name:"Test model"}],defaultModel:"test-model",ready:true,reviewMethodology:"visual-teacher-v9"};
+ for(const change of ["paper","model","coverage"]){
+  const f=await pendingFixture(t);await f.rootCall("/worker/catalog",f.credential,catalog);
+  const current=f.get(f.original.id);
+  if(change==="paper")current.paperRevision=2;
+  if(change==="model")current.model="other-model";
+  if(change==="coverage")current.report.coverageIncomplete=true;
+  f.put(current);
+  assert.equal((await f.call("/review","teacher",{revision:1,again:true,pendingOnly:true})).status,409);
+ }
+ const f=await pendingFixture(t);await f.rootCall("/worker/catalog",f.credential,catalog);
+ await f.call("/review","teacher",{revision:1,again:true,pendingOnly:true});
+ const archived=f.get(f.original.id+"_v1");archived.pages[0].path="replacement-image";f.put(archived);
+ assert.equal((await f.rootCall("/worker/poll",f.credential,{})).value.job,null);
+ const failed=(await f.call("")).value.submission;
+ assert.equal(failed.status,"failed");assert.match(failed.failure,/full review/);
+});
 
 test("Add Pages retains existing images, student, owner, paper set and earlier report",async t=>{
   const f=await appendFixture(t);
@@ -975,7 +1067,7 @@ test("v4 backend rejects shortened written-paper rubrics and keeps unreadable kn
   assert.equal(assessed.maxTotal,12);
   assert.equal(assessed.questions.length,2);
   assert.equal(assessed.questions[1].aiMarks,null);
-  assert.match(assessed.questions[1].reason,/marking criteria require manual verification/);
+  assert.match(assessed.questions[1].reason,/marking criteria remain unverified/);
   assert.match(assessed.questions[1].reason,/Five correct points/);
   assert.equal(assessed.questions[1].evidence,"Point B");
   assert.equal(assessed.aiTotal,null);

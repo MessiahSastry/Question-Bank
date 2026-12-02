@@ -26,6 +26,11 @@ const report = {
       pages: [1],
       reason: "Three correct points.",
       evidence: "The student identifies the concept.",
+      mappingStatus: "numbered",
+      matchBasis: "Number 1 and the required concept are visible",
+      topic: "Condensation",
+      creditSummary: "Correct change of state",
+      nextStep: "Explain cooling",
     },
   ],
   maxTotal: 4,
@@ -92,6 +97,8 @@ require("node:test")(
         reviewOnline = false,
         appendRequests = 0,
         failAppend = false,
+        pendingOnlyRequests = 0,
+        evidenceRequests = [],
         modelCatalog = [{ id: "model-one", name: "Model One" }, { id: "model-two", name: "Model Two" }];
       w.URL.createObjectURL = () => "blob:test-" + ++objectId;
       w.URL.revokeObjectURL = () => {};
@@ -161,6 +168,7 @@ require("node:test")(
           assert(!el.textContent.includes("Teacher"));
           assert(el.classList.contains("pdf-export"));
           assert(!el.closest("dialog"));
+          assert.equal(el.querySelectorAll("[data-evidence-question]").length,0,"Interactive source-image buttons are excluded from PDF exports");
           return this;
         },
         async save() {
@@ -247,6 +255,10 @@ require("node:test")(
           });
           value = { ok: true, id: "script_2" };
         } else if (p === "/submissions") value = { submissions: rows };
+        else if (/^\/submissions\/script_1\/versions\/\d+\/pages\/\d+$/.test(p)) {
+          evidenceRequests.push(p);
+          return new Response(new Uint8Array([255,216,255,1]),{headers:{"Content-Type":"image/jpeg"}});
+        }
         else if (p === "/submissions/script_1/pages") {
           appendRequests++;
           if(failAppend){failAppend=false;return Response.json({error:"Temporary upload error. Please retry."},{status:503});}
@@ -271,6 +283,10 @@ require("node:test")(
             );
           const row = rows.find((r) => r.id === p.split("/")[2]);
           assert(!Object.hasOwn(JSON.parse(options.body), "model"));
+          if(JSON.parse(options.body).pendingOnly){
+            pendingOnlyRequests++;
+            assert.equal(JSON.parse(options.body).again,true);
+          }
           row.requestedModel = modelCatalog[0]?.id;
           if (JSON.parse(options.body).again) {
             assert.equal(row.status, "completed");
@@ -369,11 +385,21 @@ require("node:test")(
       assert($("confirmationDialog").open);
       w.document.querySelector('[data-close="confirmationDialog"]').click();
       rows[0].paperOutdated = true;
+      assert(!$("revisionFocus").hidden);
+      assert($("revisionFocusRows").textContent.includes("Condensation"));
+      assert.equal($("revisionFocusRows").querySelectorAll("td")[2].textContent,"1");
+      w.document.querySelector('[data-action="report"][data-id="script_1"]').click();
+      $("reportContent").querySelector('[data-evidence-question="1"]').click();
+      await wait(()=>$("scriptImages").querySelector("img"));
+      assert.equal(evidenceRequests.at(-1),"/submissions/script_1/versions/1/pages/0");
+      assert($("scriptImages").textContent.includes("Number 1 and the required concept"));
+      $("scriptDialog").close();$("reportDialog").close();
       rows[0].displayStatus = "paper_updated";
       $("refreshBtn").click();
       await wait(() => w.document.querySelector(".badge.paper_updated"));
       assert($("combinedBtn").disabled, "Outdated paper results cannot be included as current reports");
       assert($("stats").textContent.includes("Completed: 0"));
+      assert($("revisionFocus").hidden,"Earlier-paper reports do not enter revision analysis");
       assert(w.document.querySelector('[data-action="report"]').textContent.includes("Earlier"));
       w.document.querySelector("[data-action=report]").click();
       assert($("reportDialog").open);
@@ -383,9 +409,9 @@ require("node:test")(
       assert($("reportContent").textContent.includes("earlier question paper"));
       $("reportDialog").close();
       const originalReport=rows[0].report;
-      rows[0].report={...originalReport,maxTotal:70,aiTotal:null,aiSubtotal:53,provisional:true,questions:[
-        {...report.questions[0],maxMarks:61,aiMarks:53},
-        ...[4,4,1].map((maxMarks,i)=>({...report.questions[0],number:String(i+2),maxMarks,aiMarks:null})),
+      rows[0].report={...originalReport,rubricVersion:"visual-teacher-v9",maxTotal:70,aiTotal:null,aiSubtotal:53,provisional:true,questions:[
+        {...report.questions[0],maxMarks:61,aiMarks:53,reviewPending:true},
+        ...[4,4,1].map((maxMarks,i)=>({...report.questions[0],number:String(i+2),maxMarks,aiMarks:null,verificationIssue:i?"missing_page":"subject_fact",neededEvidence:i?"A clear continuation page is needed":"The poet's identity needs verification"})),
         {...report.questions[0],number:"unused OR",maxMarks:8,aiMarks:null,counted:false}
       ]};
       rows[0].paperOutdated=false;
@@ -395,6 +421,9 @@ require("node:test")(
       w.document.querySelector("[data-action=report]").click();
       assert($("reportContent").textContent.includes("Questions with marks: 53 / 61"));
       assert($("reportContent").textContent.includes("Questions awaiting marks: 9 marks"));
+      assert($("reportContent").textContent.includes("The poet's identity needs verification"));
+      assert($("reportContent").textContent.includes("A clear continuation page is needed"));
+      assert($("revisionFocus").hidden,"Unscored, provisional and uncounted answers do not become revision weaknesses");
       $("reportDialog").close();
       rows[0].report=originalReport;
       rows[0].paperOutdated=true;
@@ -415,6 +444,7 @@ require("node:test")(
           "Combined Descriptive Review",
         ),
       );
+      assert.equal($("reportContent").querySelectorAll("[data-evidence-question]").length,0);
       $("reportDialog").close();
       const reviewButton = () => w.document.querySelector("[data-action=review]");
       assert(reviewButton(), "Both roles can request a review of a visible own submission");
@@ -469,6 +499,10 @@ require("node:test")(
       assert($("reportDialog").open);
       assert($("reportContent").textContent.includes("Review total: 3 / 4"));
       assert($("reportContent").textContent.includes("Answer-script version 1"));
+      $("reportContent").querySelector('[data-evidence-question="1"]').click();
+      await wait(()=>$("scriptImages").querySelector("img"));
+      assert.equal(evidenceRequests.at(-1),"/submissions/script_1/versions/1/pages/0","Historical reports use the archived image version while current submission is version 2");
+      $("scriptDialog").close();
       pdfSaved = false;
       $("downloadPdfBtn").click();
       await wait(() => pdfSaved);
@@ -528,6 +562,22 @@ require("node:test")(
       assert.equal(history.at(-1).archivedReason,"pages_added");
       assert.equal($("confirmationTitle").textContent,"Pages added successfully");
       assert(!$("addPagesDialog").open);
+      w.document.querySelector('[data-close="confirmationDialog"]').click();
+      console.log(
+        "Evidence links, pending-only recheck and revision focus passed for " + (owner?"in-charge":"teacher"),
+      );
+      rows[0].status=rows[0].displayStatus="completed";
+      rows[0].report={...structuredClone(report),rubricVersion:"visual-teacher-v9",provisional:true,aiTotal:null,aiSubtotal:0,questions:[{...report.questions[0],aiMarks:null,verificationIssue:"unclear_image",neededEvidence:"Verify the faint final line"}]};
+      $("refreshBtn").click();
+      await wait(()=>w.document.querySelector('[data-action="recheck-pending"][data-id="script_1"]'));
+      w.document.querySelector('[data-action="recheck-pending"][data-id="script_1"]').click();
+      await wait(()=>$("modelDialog").open);
+      assert(!$("reviewScopeNote").hidden);
+      assert($("reviewScopeNote").textContent.includes("Other confirmed marks will be retained"));
+      $("startReviewBtn").click();
+      await wait(()=>pendingOnlyRequests===1&&$("confirmationDialog").open);
+      assert.equal(rows[0].status,"queued");
+      assert(!w.document.querySelector('[data-action="recheck-pending"]'));
       w.document.querySelector('[data-close="confirmationDialog"]').click();
       console.log(
         (owner ? "Academic In-charge" : "Teacher") +

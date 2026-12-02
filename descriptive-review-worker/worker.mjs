@@ -10,7 +10,7 @@ import {
   revoke,
   models,
 } from "./chatgpt.mjs";
-import { reviewJob, chooseReviewModel } from "./review.mjs";
+import { reviewJob, chooseReviewModel, REVIEW_METHODOLOGY } from "./review.mjs";
 const BASE =
   "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/descriptive-reviews";
 const PORT = Number(process.env.CAMPUS_REVIEW_PORT || 14551),
@@ -120,6 +120,7 @@ async function publishCatalog() {
   await call("/worker/catalog", {
     models: catalog, defaultModel: cfg.model,
     ready: !!active() && catalog.length > 0,
+    reviewMethodology: REVIEW_METHODOLOGY,
   });
   catalogPublishedAt = Date.now();
 }
@@ -303,6 +304,7 @@ server.listen(PORT, "127.0.0.1", () =>
   console.log(
     "Campus Connect review computer: " +
       ORIGIN +
+      "\nCorrection methodology: " + REVIEW_METHODOLOGY +
       "\nOpen this local address to connect your ChatGPT plan.",
   ),
 );
