@@ -377,6 +377,8 @@ function validateReport(raw, rubric, pageCount) {
       q.pages.some((p) => !Number.isInteger(p) || p < 1 || p > pageCount)
     )
       fail("Invalid supporting page reference.");
+    const answerReason=text(q.reason,6000),
+      criteriaBlocker="Question-paper content or marking criteria require manual verification. ";
     return {
       number: q.number,
       maxMarks: expected.maxMarks,
@@ -385,7 +387,9 @@ function validateReport(raw, rubric, pageCount) {
       reviewPending: aiMarks !== null && q.reviewPending === true,
       teacherMarks,
       pages: [...new Set(q.pages)],
-      reason: expected.requiresManual ? text(("Question-paper content or marking criteria require manual verification. "+expected.criteria).slice(0,6000),6000) : text(q.reason, 6000),
+      reason: expected.requiresManual && !answerReason.startsWith(criteriaBlocker)
+        ? (criteriaBlocker+expected.criteria+" Answer assessment: "+answerReason).slice(0,6000)
+        : answerReason,
       evidence: typeof q.evidence === "string" ? q.evidence.slice(0, 3000) : "",
     };
   });

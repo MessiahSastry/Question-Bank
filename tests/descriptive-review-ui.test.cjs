@@ -90,6 +90,8 @@ require("node:test")(
         objectId = 0,
         confirm = true,
         reviewOnline = false,
+        appendRequests = 0,
+        failAppend = false,
         modelCatalog = [{ id: "model-one", name: "Model One" }, { id: "model-two", name: "Model Two" }];
       w.URL.createObjectURL = () => "blob:test-" + ++objectId;
       w.URL.revokeObjectURL = () => {};
@@ -126,6 +128,7 @@ require("node:test")(
       };
       w.HTMLDialogElement.prototype.close = function () {
         this.open = false;
+        this.dispatchEvent(new w.Event("close"));
       };
       w.firebase = {
         initializeApp() {},
@@ -244,6 +247,22 @@ require("node:test")(
           });
           value = { ok: true, id: "script_2" };
         } else if (p === "/submissions") value = { submissions: rows };
+        else if (p === "/submissions/script_1/pages") {
+          appendRequests++;
+          if(failAppend){failAppend=false;return Response.json({error:"Temporary upload error. Please retry."},{status:503});}
+          const row=rows[0],form=options.body;
+          assert(form instanceof FormData);
+          assert.equal(form.get("revision"),String(row.revision));
+          assert.equal(form.getAll("pages").length,1,"Only new pages are uploaded");
+          assert.equal(form.getAll("pages")[0].name,"page-02.jpg");
+          history.push({...structuredClone(row),archivedReason:"pages_added"});
+          row.pages.push({type:"image/jpeg",size:form.getAll("pages")[0].size});
+          row.revision++;
+          row.status=row.displayStatus="pending";
+          delete row.report;
+          delete row.reviewedAt;
+          value={ok:true,id:row.id,revision:row.revision,pageCount:row.pages.length};
+        }
         else if (["/submissions/script_1/review", "/submissions/script_2/review"].includes(p)) {
           if (!reviewOnline)
             return Response.json(
@@ -362,6 +381,27 @@ require("node:test")(
       assert(!$("reportContent").textContent.includes("Teacher"));
       assert(!$("reportContent").textContent.includes("Correction review"));
       assert($("reportContent").textContent.includes("earlier question paper"));
+      $("reportDialog").close();
+      const originalReport=rows[0].report;
+      rows[0].report={...originalReport,maxTotal:70,aiTotal:null,aiSubtotal:53,provisional:true,questions:[
+        {...report.questions[0],maxMarks:61,aiMarks:53},
+        ...[4,4,1].map((maxMarks,i)=>({...report.questions[0],number:String(i+2),maxMarks,aiMarks:null})),
+        {...report.questions[0],number:"unused OR",maxMarks:8,aiMarks:null,counted:false}
+      ]};
+      rows[0].paperOutdated=false;
+      rows[0].displayStatus="completed";
+      $("refreshBtn").click();
+      await wait(()=>$("stats").textContent.includes("Verification required: 1"));
+      w.document.querySelector("[data-action=report]").click();
+      assert($("reportContent").textContent.includes("Questions with marks: 53 / 61"));
+      assert($("reportContent").textContent.includes("Questions awaiting marks: 9 marks"));
+      $("reportDialog").close();
+      rows[0].report=originalReport;
+      rows[0].paperOutdated=true;
+      rows[0].displayStatus="paper_updated";
+      $("refreshBtn").click();
+      await wait(()=>w.document.querySelector(".badge.paper_updated"));
+      w.document.querySelector("[data-action=report]").click();
       $("downloadPdfBtn").click();
       await wait(() => pdfSaved);
       $("reportDialog").close();
@@ -434,6 +474,61 @@ require("node:test")(
       await wait(() => pdfSaved);
       assert(pdfFilename.endsWith("_v1.pdf"));
       $("reportDialog").close();
+      const addPagesButton=()=>w.document.querySelector('[data-action="add-pages"][data-id="script_1"]');
+      assert(addPagesButton().disabled,"Pages cannot be added during a queued review");
+      rows[0].status=rows[0].displayStatus="completed";
+      rows[0].report=structuredClone(report);
+      $("refreshBtn").click();
+      await wait(()=>addPagesButton()&&!addPagesButton().disabled);
+      const originalPages=structuredClone(rows[0].pages), originalRevision=rows[0].revision;
+      addPagesButton().click();
+      assert($("addPagesDialog").open);
+      assert($("addPagesTarget").textContent.includes("Student One"));
+      assert($("addPagesCount").textContent.includes("1 uploaded"));
+      function chooseAdditional(id,files){
+        Object.defineProperty($(id),"files",{configurable:true,value:files});
+        $(id).dispatchEvent(new w.Event("change"));
+      }
+      const extraPhoto=new File([new Uint8Array([255,216,255,1])],"missing.jpg",{type:"image/jpeg"});
+      chooseAdditional("addPagesGallery",[extraPhoto]);
+      await wait(()=>$("additionalPages").children.length===1&&!$("saveAddPagesBtn").disabled);
+      $("cancelAddPagesBtn").click();
+      assert(!$("addPagesDialog").open);
+      assert.equal(appendRequests,0);
+      assert.deepEqual(rows[0].pages,originalPages);
+      addPagesButton().click();
+      assert.equal($("additionalPages").children.length,0);
+      chooseAdditional("addPagesGallery",Array(30).fill(extraPhoto));
+      await wait(()=>!$("addPagesError").hidden);
+      assert($("addPagesError").textContent.includes("30 answer pages"));
+      assert.equal($("additionalPages").children.length,0);
+      chooseAdditional("addPagesGallery",[extraPhoto]);
+      await wait(()=>$("additionalPages").children.length===1&&!$("saveAddPagesBtn").disabled);
+      chooseAdditional("addPagesCamera",[extraPhoto]);
+      await wait(()=>$("additionalPages").children.length===2&&!$("saveAddPagesBtn").disabled);
+      $("additionalPages").querySelector('[data-page-action="rotate"]').click();
+      await wait(()=>!$("saveAddPagesBtn").disabled);
+      $("additionalPages").querySelector('[data-page-action="down"]').click();
+      $("additionalPages").querySelector('[data-page-action="remove"]').click();
+      assert.equal($("additionalPages").children.length,1);
+      failAppend=true;
+      $("saveAddPagesBtn").click();
+      await wait(()=>!$("addPagesError").hidden&&!$("saveAddPagesBtn").disabled);
+      assert($("addPagesDialog").open);
+      assert.equal($("additionalPages").children.length,1,"Failed upload preserves staged photos");
+      assert.deepEqual(rows[0].pages,originalPages);
+      $("saveAddPagesBtn").click();
+      $("saveAddPagesBtn").click();
+      await wait(()=>$("confirmationDialog").open&&rows[0].pages.length===2);
+      assert.equal(appendRequests,2,"Repeated save clicks do not duplicate added pages");
+      assert.equal(rows[0].revision,originalRevision+1);
+      assert.equal(rows[0].report,undefined);
+      assert.deepEqual(rows[0].pages.slice(0,1),originalPages);
+      assert.equal(history.at(-1).report.aiTotal,3);
+      assert.equal(history.at(-1).archivedReason,"pages_added");
+      assert.equal($("confirmationTitle").textContent,"Pages added successfully");
+      assert(!$("addPagesDialog").open);
+      w.document.querySelector('[data-close="confirmationDialog"]').click();
       console.log(
         (owner ? "Academic In-charge" : "Teacher") +
           ": saved class/section, roles, photo ordering, rotation, safe context cancellation, submission, PDF handoff and combined report passed",

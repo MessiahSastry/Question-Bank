@@ -11,6 +11,8 @@
     online: false,
     exams: [],
     pages: [],
+    additionalPages: [],
+    addPagesTarget: null,
     submissions: [],
     paper: null,
     papers: [],
@@ -544,23 +546,24 @@
       .join("");
     controls();
   }
-  async function pageAction(event) {
+  async function pageAction(event, pages = S.pages, render = renderPages) {
     const b = event.target.closest("[data-page-action]");
     if (!b || S.busy) return;
     const i = Number(b.dataset.index),
       action = b.dataset.pageAction;
     if (action === "remove") {
-      URL.revokeObjectURL(S.pages[i].url);
-      S.pages.splice(i, 1);
+      URL.revokeObjectURL(pages[i].url);
+      pages.splice(i, 1);
     } else if (action === "up" || action === "down") {
       const j = i + (action === "up" ? -1 : 1);
-      if (j >= 0 && j < S.pages.length)
-        [S.pages[i], S.pages[j]] = [S.pages[j], S.pages[i]];
+      if (j >= 0 && j < pages.length)
+        [pages[i], pages[j]] = [pages[j], pages[i]];
     } else if (action === "rotate") {
       S.busy = true;
       controls();
+      render();
       try {
-        const page = S.pages[i],
+        const page = pages[i],
           img = new Image();
         await new Promise((resolve, reject) => {
           img.onload = resolve;
@@ -583,9 +586,96 @@
         page.url = URL.createObjectURL(blob);
       } finally {
         S.busy = false;
+        controls();
+        render();
       }
+      return;
     }
-    renderPages();
+    render();
+  }
+  function clearAdditionalPages() {
+    for(const page of S.additionalPages)URL.revokeObjectURL(page.url);
+    S.additionalPages=[];
+    S.addPagesTarget=null;
+    $("additionalPages").replaceChildren();
+    $("addPagesGallery").value="";
+    $("addPagesCamera").value="";
+  }
+  function renderAdditionalPages() {
+    const existing=S.addPagesTarget?.pages.length || 0, added=S.additionalPages.length;
+    $("addPagesCount").textContent=existing+" uploaded · "+added+" added · "+(existing+added)+" total";
+    $("additionalPages").innerHTML=S.additionalPages.map((page,i)=>{
+      const number=existing+i+1;
+      return '<article class="page"><img src="'+esc(page.url)+'" alt="Added answer page '+number+'"><p>Page '+number+'</p><div class="actions">'+
+        '<button data-page-action="up" data-index="'+i+'" '+(S.busy||i===0?'disabled':'')+' aria-label="Move added page '+number+' earlier">↑</button>'+
+        '<button data-page-action="down" data-index="'+i+'" '+(S.busy||i===added-1?'disabled':'')+' aria-label="Move added page '+number+' later">↓</button>'+
+        '<button data-page-action="rotate" data-index="'+i+'" '+(S.busy?'disabled':'')+'>Rotate</button>'+
+        '<button data-page-action="remove" data-index="'+i+'" '+(S.busy?'disabled':'')+'>Remove</button></div></article>';
+    }).join("");
+    $("saveAddPagesBtn").disabled=S.busy || !added;
+    $("cancelAddPagesBtn").disabled=S.busy;
+    $("addPagesGalleryBtn").disabled=S.busy || existing+added>=30;
+    $("addPagesCameraBtn").disabled=S.busy || existing+added>=30;
+  }
+  function openAddPages(submission) {
+    if(S.busy)return;
+    if(["queued","reviewing"].includes(submission.status))throw Error("Wait for this review to finish before adding pages.");
+    if(submission.pages.length>=30)throw Error("This submission already contains the maximum of 30 pages.");
+    clearAdditionalPages();
+    S.addPagesTarget=submission;
+    const c=submission.context;
+    $("addPagesTarget").textContent=c.studentName+" · Roll "+(c.roll||"—")+" · "+c.className+" · "+c.sectionName+" · "+c.examName+" · "+c.subject;
+    $("addPagesError").hidden=true;
+    renderAdditionalPages();
+    $("addPagesDialog").showModal();
+  }
+  async function addAdditionalFiles(files) {
+    if(S.busy || !S.addPagesTarget || !files.length)return;
+    S.busy=true;
+    controls();
+    renderAdditionalPages();
+    try{
+      if(S.addPagesTarget.pages.length+S.additionalPages.length+files.length>30)
+        throw Error("Upload at most 30 answer pages in total, including existing pages.");
+      for(const file of files)S.additionalPages.push(await imagePage(file));
+      $("addPagesError").hidden=true;
+    }catch(error){notify(error.message,"error","addPagesError");}
+    finally{
+      S.busy=false;
+      $("addPagesGallery").value="";
+      $("addPagesCamera").value="";
+      renderAdditionalPages();
+      controls();
+    }
+  }
+  async function saveAdditionalPages() {
+    const target=S.addPagesTarget;
+    if(S.busy || !target || !S.additionalPages.length)return;
+    S.busy=true;
+    controls();
+    renderAdditionalPages();
+    $("saveAddPagesBtn").textContent="Saving…";
+    $("addPagesError").hidden=true;
+    try{
+      const size=target.pages.reduce((sum,page)=>sum+(page.size||0),0)+S.additionalPages.reduce((sum,page)=>sum+page.blob.size,0);
+      if(size>28*1024*1024)throw Error("Existing and added answer images together must be smaller than 28 MB.");
+      const form=new FormData();
+      form.append("revision",String(target.revision));
+      S.additionalPages.forEach((page,i)=>form.append("pages",page.blob,"page-"+String(target.pages.length+i+1).padStart(2,"0")+".jpg"));
+      await request("/submissions/"+target.id+"/pages",{method:"POST",body:form});
+      $("addPagesDialog").close();
+      clearAdditionalPages();
+      notify("Pages added. Start Review and Analyse to check the complete answer script.","success");
+      confirmSaved("Pages added successfully","Existing pages have been kept. Any earlier report is available under Previous Versions. Choose Review and Analyse to review all pages together.");
+      try{await loadQueue();}
+      catch{notify("Pages added successfully. Click Refresh to update the submission list.","success");}
+    }catch(error){notify(error.message,"error","addPagesError");}
+    finally{
+      S.busy=false;
+      $("saveAddPagesBtn").textContent="Save Added Pages";
+      renderAdditionalPages();
+      controls();
+    }
   }
   async function submit() {
     if (S.busy || !ready() || !selectedSetReady() || !ctx().studentId || !S.pages.length) return;
@@ -821,7 +911,7 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Previous report preserved. The Academic In-charge can preview, change the set or review again.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + (noVerifiedMarks(r.report) ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button><button data-action="preview-paper" data-id="${esc(r.id)}">Preview Question Paper</button>${(["pending","failed","needs_images"].includes(r.status) && !r.report) || (S.inCharge && r.status === "completed" && r.report) ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${!r.paperArchived || S.inCharge ? `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Previous report preserved. The Academic In-charge can preview, change the set or review again.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + (noVerifiedMarks(r.report) ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button><button data-action="add-pages" data-id="${esc(r.id)}" ${["queued", "reviewing"].includes(r.status) ? 'disabled title="Wait for the current review to finish"' : r.pages.length >= 30 ? 'disabled title="Maximum of 30 pages reached"' : ""}>Add Pages</button><button data-action="preview-paper" data-id="${esc(r.id)}">Preview Question Paper</button>${(["pending","failed","needs_images"].includes(r.status) && !r.report) || (S.inCharge && r.status === "completed" && r.report) ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${!r.paperArchived || S.inCharge ? `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
@@ -873,6 +963,10 @@
     button.disabled = true;
     try {
       switch (button.dataset.action) {
+        case "add-pages": {
+          openAddPages(r);
+          break;
+        }
         case "pages": {
           for (const u of S.urls) URL.revokeObjectURL(u);
           S.urls = [];
@@ -950,7 +1044,7 @@
             data.versions
               .map(
                 (v, i) =>
-                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(v.status==="completed"&&v.report&&(v.report.provisional||noVerifiedMarks(v.report))?"Verification Required":statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : ""}${v.report ? `<p>Review marks: ${noVerifiedMarks(v.report) ? "Assessment unavailable — no marks awarded yet" : esc(v.report.aiTotal ?? v.report.aiSubtotal) + " / " + esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
+                  `<div class="history-item"><strong>Version ${v.revision}</strong> · ${esc(date(v.reviewedAt || v.submittedAt))} · ${esc(v.status==="completed"&&v.report&&(v.report.provisional||noVerifiedMarks(v.report))?"Verification Required":statusNames[v.status] || v.status)}${v.archivedReason === "review_again" ? " · Earlier review" : v.archivedReason === "pages_added" ? " · Before pages were added" : ""}${v.report ? `<p>Review marks: ${noVerifiedMarks(v.report) ? "Assessment unavailable — no marks awarded yet" : esc(v.report.aiTotal ?? v.report.aiSubtotal) + " / " + esc(v.report.maxTotal)}</p><button data-history-report="${i}">View / Download Review PDF</button>` : ""}</div>`,
               )
               .join("") || "<p>No previous versions.</p>";
           $("historyContent").onclick = run((event) => {
@@ -997,6 +1091,11 @@
   }
   function reportMarkup(submission, r) {
     const c = submission.context;
+    const counted=(r.questions || []).filter(q=>q.counted),
+      maximum=rows=>Math.round(rows.reduce((sum,q)=>sum+q.maxMarks,0)*100)/100,
+      scoredMaximum=maximum(counted.filter(q=>q.aiMarks!=null)),
+      unscoredMaximum=maximum(counted.filter(q=>q.aiMarks==null)),
+      pendingMaximum=maximum(counted.filter(q=>q.aiMarks!=null&&q.reviewPending));
     const list = (items) => {
       const values = (items || []).map(aiNarrative).filter(Boolean);
       return values.length
@@ -1014,6 +1113,8 @@
         (r.coverageIncomplete ? "Provisional assessed-question subtotal: " : r.provisional ? "Review provisional subtotal: " : "Review total: ") +
         esc(r.aiTotal ?? r.aiSubtotal) + " / " + esc(r.maxTotal)) + "</strong>" +
         (r.printedPaperTotal != null ? "<p>Printed examination maximum: <strong>" + esc(r.printedPaperTotal) + "</strong>" + (r.printedWrittenMaximum != null && r.printedWrittenMaximum !== r.printedPaperTotal ? " · Written-assessment maximum: " + esc(r.printedWrittenMaximum) : "") + "</p>" : "") +
+        (r.provisional && counted.length ? "<p>" + (noVerifiedMarks(r) ? "" : "Questions with marks: " + esc(r.aiSubtotal) + " / " + esc(scoredMaximum) + ". ") +
+          "Questions awaiting marks: " + esc(unscoredMaximum) + " marks." + (pendingMaximum ? " Pending examiner checks: " + esc(pendingMaximum) + " marks." : "") + "</p>" : "") +
         (r.coverageIncomplete ? "<p>Assessed-question maximum: " + esc(r.maxTotal) + ". The examination maximum or question coverage requires verification. This is not a final examination score." +
           (r.printedPaperTotal == null && r.printedDescriptiveTotal != null ? " Printed written-assessment maximum: " + esc(r.printedDescriptiveTotal) + "." : "") + "</p>"
           : noVerifiedMarks(r) ? "<p>All counted answers remain unscored. This is not a zero score.</p>" : r.provisional ? "<p>Unscored answers or pending examiner checks remain. This is a provisional subtotal.</p>" : "") + "</div>",
@@ -1199,6 +1300,17 @@
     $("gallery").onchange = run(() => addFiles([...$("gallery").files]));
     $("camera").onchange = run(() => addFiles([...$("camera").files]));
     $("pages").onclick = run(pageAction);
+    $("addPagesGalleryBtn").onclick = () => $("addPagesGallery").click();
+    $("addPagesCameraBtn").onclick = () => $("addPagesCamera").click();
+    $("addPagesGallery").onchange = () => addAdditionalFiles([...$("addPagesGallery").files]);
+    $("addPagesCamera").onchange = () => addAdditionalFiles([...$("addPagesCamera").files]);
+    $("additionalPages").onclick = async event => {
+      try{await pageAction(event,S.additionalPages,renderAdditionalPages);}
+      catch(error){notify(error.message,"error","addPagesError");}
+    };
+    $("saveAddPagesBtn").onclick = saveAdditionalPages;
+    $("addPagesDialog").addEventListener("cancel",event=>{if(S.busy)event.preventDefault();});
+    $("addPagesDialog").addEventListener("close",clearAdditionalPages);
     $("submitBtn").onclick = run(submit);
     $("clearBtn").onclick = () => { clearPages(); if (!ctx().paperSet && S.paperScope === scope(ctx())) selectStudentSet(); };
     $("questionPaper").onchange = controls;
@@ -1303,7 +1415,7 @@
         Promise.all([session(), loadQueue()]).catch(() => {});
     }, 20000);
     window.addEventListener("beforeunload", (event) => {
-      if (S.pages.length || S.busy) {
+      if (S.pages.length || S.additionalPages.length || S.busy) {
         event.preventDefault();
         event.returnValue = "";
       }

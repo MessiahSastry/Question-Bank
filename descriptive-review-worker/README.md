@@ -25,6 +25,14 @@ After the current review finishes, stop the running program with **Ctrl+C**. Dow
 
 The worker publishes only the account’s available model IDs/names and default model. It refreshes the list while idle and before each review, validates the requested model again, and pins that model for every inference call in the job. A retired/unavailable requested model interrupts the review with a clear message instead of substituting another model. Reports contain only AI marks; teacher annotations and marks are ignored by the new review pipeline.
 
+Methodology `visual-teacher-v7` regenerates criteria cached by older marking versions. Marking judges the student's written content against the actual question using appropriate subject knowledge. It accepts correct explanations in the student's own words, equivalent answers and valid alternative methods, with partial marks for correct concepts and steps. It does not demand an exact textbook sentence, matching keywords or model-answer length. Exact wording is required only when the question expressly demands it or correctness depends on precision. A missing textbook or official key alone does not prevent marking.
+
+Readable questions with unresolved criteria receive a focused reread of the original question-paper images before marking. Verified paper structure and other criteria are reused. A repair must preserve the question maximum and choice group and supply specific subject reasoning, a solution/context explanation, and page references identifying the question checked. Genuinely uncertain facts and unreadable evidence remain unresolved; the worker does not currently retrieve textbooks or dictionary references automatically.
+
+Examiner responses are checked for unresolved assessment as well as valid JSON. An unlocated answer, uncertain mapping or score still flagged for verification gets one targeted retry with all original answer images. Other accepted questions remain intact, and genuinely unresolved scores stay provisional or unscored. Reports retain the answer assessment alongside any unresolved criteria and distinguish the maximum of questions with marks from marks still awaiting assessment.
+
+Teachers can use **Add Pages** on an existing submission to upload missing photos. The earlier images are retained and the previous report is archived. The next explicitly started review receives the complete combined image collection; adding photos does not itself start model usage.
+
 If OpenAI does not authorise this client/account for plan usage, setup stops and displays the error. Uploaded papers remain stored; no paid API route is used. Limits are shared with your existing ChatGPT usage. Manage them at [ChatGPT usage settings](https://chatgpt.com/settings/usage). Do not enable extra paid credits unless you choose to do so separately.
 
 ## Subsequent use

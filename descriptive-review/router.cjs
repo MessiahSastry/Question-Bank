@@ -475,6 +475,7 @@ module.exports = function createReviewRouter({
               visualRubricV4: paper.visualRubricV4 || null,
               visualRubricV5: paper.visualRubricV5 || null,
               visualRubricV6: paper.visualRubricV6 || null,
+              visualRubricV7: paper.visualRubricV7 || null,
             },
           };
           break;
@@ -525,8 +526,8 @@ module.exports = function createReviewRouter({
       const worker = await workerAuth(req),
         r = await claimed(req, worker);
       const version = req.body.rubricVersion;
-      if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6"].includes(version)) C.fail("Unsupported marking methodology.", 409);
-      const rubric = C.validateRubric(req.body.rubric,{allowIncomplete:["visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6"].includes(version),requireInventory:["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6"].includes(version)});
+      if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version)) C.fail("Unsupported marking methodology.", 409);
+      const rubric = C.validateRubric(req.body.rubric,{allowIncomplete:["visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version),requireInventory:["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version)});
       if (version) rubric.paperReview = Array.isArray(req.body.rubric.paperReview) ? req.body.rubric.paperReview.filter(x=>typeof x==="string").slice(0,30).map(x=>x.slice(0,3000)) : [];
       let actual;
       await transaction(r.paperId, async (old, tx) => {
@@ -534,8 +535,8 @@ module.exports = function createReviewRouter({
         if (!old || old.revision !== r.paperRevision || !matchesPaper(r, latest))
           C.fail("Question paper changed.", 409);
         if (version) {
-          const slot = version === "visual-teacher-v6" ? "visualRubricV6" : version === "visual-teacher-v5" ? "visualRubricV5" : version === "visual-teacher-v4" ? "visualRubricV4" : version === "visual-teacher-v3" ? "visualRubricV3" : "visualRubric";
-          actual = old[slot]?.version === version && (!["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6"].includes(version) || (!old[slot].rubric.coverageIncomplete && !old[slot].rubric.questions.some(q=>q.requiresManual))) ? old[slot].rubric : rubric;
+          const slot = version === "visual-teacher-v7" ? "visualRubricV7" : version === "visual-teacher-v6" ? "visualRubricV6" : version === "visual-teacher-v5" ? "visualRubricV5" : version === "visual-teacher-v4" ? "visualRubricV4" : version === "visual-teacher-v3" ? "visualRubricV3" : "visualRubric";
+          actual = old[slot]?.version === version && (!["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version) || (!old[slot].rubric.coverageIncomplete && !old[slot].rubric.questions.some(q=>q.requiresManual))) ? old[slot].rubric : rubric;
           old[slot] = {version,rubric:actual};
         } else {
           actual = old.rubric || rubric;
@@ -567,8 +568,8 @@ module.exports = function createReviewRouter({
           return resetForPaper(old, latest);
         }
         const version = req.body.report?.rubricVersion;
-        if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6"].includes(version)) C.fail("Unsupported marking methodology.", 409);
-        const cached = version === "visual-teacher-v6" ? latest.visualRubricV6 : version === "visual-teacher-v5" ? latest.visualRubricV5 : version === "visual-teacher-v4" ? latest.visualRubricV4 : version === "visual-teacher-v3" ? latest.visualRubricV3 : latest.visualRubric;
+        if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version)) C.fail("Unsupported marking methodology.", 409);
+        const cached = version === "visual-teacher-v7" ? latest.visualRubricV7 : version === "visual-teacher-v6" ? latest.visualRubricV6 : version === "visual-teacher-v5" ? latest.visualRubricV5 : version === "visual-teacher-v4" ? latest.visualRubricV4 : version === "visual-teacher-v3" ? latest.visualRubricV3 : latest.visualRubric;
         const criteria = version ? (cached?.version === version ? cached.rubric : null) : latest.rubric;
         if (!criteria) C.fail("Marking criteria are missing.", 409);
         const model = C.text(req.body.model, 120);
@@ -968,6 +969,46 @@ module.exports = function createReviewRouter({
         n = Number(req.params.page);
       if (!Number.isInteger(n) || !r.pages[n]) C.fail("Page not found.", 404);
       sendFile(res, await bytes(r.pages[n]), r.pages[n].type);
+    }),
+  );
+  router.post(
+    "/submissions/:id/pages",
+    C.withRawBodyUpload(pageUpload.array("pages", 30)),
+    asyncRoute(async (req, res) => {
+      const script=await getScript(req), files=req.files || [];
+      if(!files.length)C.fail("Choose the answer pages to add.");
+      const types=files.map(file=>C.checkFile(file)),
+        addedBytes=files.reduce((sum,file)=>sum+file.buffer.length,0);
+      function checkCurrent(current){
+        if(!current || current.kind!=="script" || !C.canRead(req.user,current))
+          C.fail("Submission unavailable.",403);
+        expectedRevision(req.body.revision,current);
+        if(["queued","reviewing"].includes(current.status))
+          C.fail("Wait for this review to finish before adding pages.",409);
+        if(current.pages.length+files.length>30)
+          C.fail("A submission can contain at most 30 answer pages, including the existing pages.");
+        if(current.pages.reduce((sum,page)=>sum+page.size,0)+addedBytes>28*1024*1024)
+          C.fail("Existing and added answer images together must be smaller than 28 MB.");
+      }
+      checkCurrent(script);
+      const added=[];
+      let updated;
+      try{
+        for(let i=0;i<files.length;i++)added.push(await saveFile(files[i],types[i]));
+        updated=await transaction(script.id,(current,tx)=>{
+          checkCurrent(current);
+          const history={...current,id:current.id+"_v"+current.revision,kind:"script_history",archivedReason:"pages_added"};
+          const next={...current,pages:[...current.pages,...added],revision:current.revision+1,status:"pending",attempts:0,note:"",updatedAt:Date.now()};
+          for(const key of ["report","reviewedAt","model","claim","workerId","leaseUntil","failure","requestedModel","requestedWorkerId","reviewRequestedBy","reviewRequestedByUid","allowArchivedPaper"])
+            delete next[key];
+          tx.set(records.doc(history.id),encode(history));
+          return next;
+        });
+      }catch(error){
+        await removeFiles(added);
+        throw error;
+      }
+      res.status(201).json({ok:true,id:updated.id,revision:updated.revision,pageCount:updated.pages.length,addedPages:added.length});
     }),
   );
   router.get(

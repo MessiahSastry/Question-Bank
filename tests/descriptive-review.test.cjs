@@ -674,6 +674,10 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(upgradedRubric.status,200);
   assert.equal(upgradedRubric.value.rubricVersion,"visual-teacher-v2");
   assert.deepEqual(upgradedRubric.value.rubric.paperReview,["Clear paper"]);
+  const contentRubric={...rubric,printedDescriptiveTotal:12,inventory:{printedPaperTotal:12,separateMarks:0,scopeEvidence:"All questions answered in the booklet",coverageIncomplete:false,choiceGroups:[],questions:rubric.questions.map(({number,maxMarks,choiceGroup})=>({number,maxMarks,choiceGroup}))}};
+  const contentCriteria=await call("/worker/jobs/"+sid+"/rubric",credential,{claim:againJob.claim,rubricVersion:"visual-teacher-v7",rubric:contentRubric});
+  assert.equal(contentCriteria.status,200);
+  assert.equal(contentCriteria.value.rubricVersion,"visual-teacher-v7");
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
       claim: job.claim, model: "stale-model", report,
@@ -691,17 +695,18 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/submissions/" + sid + "/history")).value.versions[0].report.aiTotal, 8);
   assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2 })).status, 200);
   const retryJob = (await call("/worker/poll", credential, {})).value.job;
+  assert.equal(retryJob.paper.visualRubricV7.version,"visual-teacher-v7");
   const freshReport = structuredClone(report);
   freshReport.questions[0].aiMarks = 2;
   freshReport.summary = "Second independent review.";
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
-      claim: retryJob.claim, model: "test-model-2", report: {...freshReport,rubricVersion:"visual-teacher-v2"},
+      claim: retryJob.claim, model: "test-model-2", report: {...freshReport,rubricVersion:"visual-teacher-v7"},
     })).status,
     200,
   );
   assert.equal((await call("/submissions/" + sid)).value.submission.report.aiTotal, 7);
-  assert.equal((await call("/submissions/" + sid)).value.submission.report.rubricVersion,"visual-teacher-v2");
+  assert.equal((await call("/submissions/" + sid)).value.submission.report.rubricVersion,"visual-teacher-v7");
   assert.equal((await call("/submissions/" + sid)).value.submission.paperOutdated, false);
   const replacements = await Promise.all([
     call("/submissions", "teacher", script(context, 2)),
@@ -787,6 +792,98 @@ test("authenticated submission, owner controls, replacement history and complete
         "Student data is encrypted at rest",
       );
 });
+async function appendFixture(t,{status="completed",pageCount=2,existingBytes}={}) {
+  const db=fakeDatabase(),objects=new Map(),secret="append-pages-test-key",box=C.sealBox(secret),
+    jpeg=Buffer.from([255,216,255,1,2,3]),id="script_append_test",
+    accounts={teacher:{uid:"teacher",email:"teacher@stpatricksschool.com"},other:{uid:"other",email:"other@stpatricksschool.com"},owner:{uid:"owner",email:C.IN_CHARGE}};
+  const pages=Array.from({length:pageCount},(_,i)=>{
+    const path="descriptive-review/v1/existing-"+i;
+    objects.set(path,box.seal(jpeg,path));
+    return {path,type:"image/jpeg",name:"page-"+i+".jpg",size:i===0&&existingBytes!==undefined?existingBytes:jpeg.length};
+  });
+  const original={id,kind:"script",ownerUid:"teacher",submittedBy:accounts.teacher.email,context:{year:"2026-27",classId:"c7",sectionId:"green",examId:"SA1",subject:"English 1",studentId:"s1",paperSet:"2"},revision:1,status,pages,submittedAt:1,updatedAt:2,
+    ...(status==="completed"?{report:C.validateReport(structuredClone(report),C.validateRubric(rubric),pageCount),reviewedAt:2,model:"test-model"}:{}),requestedModel:"test-model",requestedWorkerId:"old-worker",claim:"old-claim",leaseUntil:123};
+  db.store.set("campusDescriptiveReviewsV1/"+id,{kind:"script",ownerUid:"teacher",status,sealed:box.seal(Buffer.from(JSON.stringify(original)),id).toString("base64")});
+  const admin={auth:()=>({verifyIdToken:async token=>{if(!accounts[token])throw Error();return accounts[token];},getUser:async uid=>accounts[uid]}),storage:()=>({bucket:()=>({file:path=>({save:async bytes=>objects.set(path,Buffer.from(bytes)),download:async()=>[objects.get(path)],delete:async()=>objects.delete(path)})})})};
+  const app=express();app.use(express.json());app.use("/review",router({express,multer,admin,db,encryptionSecret:secret}));
+  const server=app.listen(0,"127.0.0.1");await new Promise(resolve=>server.once("listening",resolve));t.after(()=>server.close());
+  async function call(path,as="teacher",body){
+    const response=await fetch("http://127.0.0.1:"+server.address().port+"/review/submissions/"+id+path,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+as},body});
+    return {status:response.status,value:response.headers.get("content-type")?.includes("application/json")?await response.json():Buffer.from(await response.arrayBuffer())};
+  }
+  function upload(revision=1,count=1,type="image/jpeg"){
+    const form=new FormData();form.append("revision",String(revision));
+    for(let i=0;i<count;i++)form.append("pages",new Blob([type==="image/jpeg"?jpeg:Buffer.from("%PDF-1.7")],{type}),"added-"+i+".jpg");
+    return form;
+  }
+  return {call,upload,original,objects,jpeg};
+}
+
+test("Add Pages retains existing images, student, owner, paper set and earlier report",async t=>{
+  const f=await appendFixture(t);
+  assert.equal((await f.call("/pages","other",f.upload())).status,403);
+  const result=await f.call("/pages","teacher",f.upload());
+  assert.equal(result.status,201);
+  assert.equal(result.value.pageCount,3);
+  const current=(await f.call("")).value.submission;
+  assert.deepEqual(current.pages.slice(0,2),f.original.pages);
+  assert.deepEqual(current.context,f.original.context);
+  assert.equal(current.ownerUid,"teacher");
+  assert.equal(current.submittedBy,f.original.submittedBy);
+  assert.equal(current.revision,2);
+  assert.equal(current.status,"pending");
+  for(const key of ["report","reviewedAt","model","claim","leaseUntil","requestedModel","requestedWorkerId"])assert.equal(current[key],undefined);
+  assert.deepEqual((await f.call("/pages/0")).value,f.jpeg);
+  assert.deepEqual((await f.call("/pages/2")).value,f.jpeg);
+  const history=(await f.call("/history")).value.versions;
+  assert.equal(history.length,1);
+  assert.equal(history[0].archivedReason,"pages_added");
+  assert.equal(history[0].report.aiTotal,f.original.report.aiTotal);
+  assert.equal(f.objects.size,3);
+  assert.equal((await f.call("/pages","owner",f.upload(2))).status,201);
+  const ownerUpdated=(await f.call("")).value.submission;
+  assert.equal(ownerUpdated.pages.length,4);
+  assert.equal(ownerUpdated.ownerUid,"teacher");
+});
+
+test("concurrent Add Pages requests append once and clean up only rejected new uploads",async t=>{
+  const f=await appendFixture(t,{status:"pending"});
+  const results=await Promise.all([f.call("/pages","teacher",f.upload()),f.call("/pages","teacher",f.upload())]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
+  const current=(await f.call("")).value.submission;
+  assert.equal(current.pages.length,3);
+  assert.equal(current.revision,2);
+  assert.equal(f.objects.size,3,"Rejected request leaves no orphan image or deletion of existing pages");
+  assert.equal((await f.call("/pages","teacher",f.upload())).status,409);
+  assert.deepEqual((await f.call("/pages/0")).value,f.jpeg);
+});
+
+test("Add Pages enforces cumulative page and size limits and validates image content",async t=>{
+  const full=await appendFixture(t,{pageCount:30});
+  assert.equal((await full.call("/pages","teacher",full.upload())).status,400);
+  assert.equal(full.objects.size,30);
+  const large=await appendFixture(t,{pageCount:1,existingBytes:28*1024*1024-1});
+  assert.equal((await large.call("/pages","teacher",large.upload())).status,400);
+  assert.equal(large.objects.size,1);
+  const normal=await appendFixture(t);
+  assert.equal((await normal.call("/pages","teacher",normal.upload(1,0))).status,400);
+  assert.equal((await normal.call("/pages","teacher",normal.upload(1,1,"application/pdf"))).status,400);
+  assert.equal(normal.objects.size,2);
+  assert.equal((await normal.call("")).value.submission.revision,1);
+});
+
+test("Add Pages cannot alter queued or reviewing submissions",async t=>{
+  for(const status of ["queued","reviewing"]){
+    const f=await appendFixture(t,{status});
+    assert.equal((await f.call("/pages","owner",f.upload())).status,409);
+    const current=(await f.call("")).value.submission;
+    assert.equal(current.status,status);
+    assert.equal(current.revision,1);
+    assert.equal(current.pages.length,2);
+    assert.equal(f.objects.size,2);
+  }
+});
+
 test("Section Tools placement is immediately after OMR and carries selected context", () => {
   const fs = require("node:fs"),
     html = fs.readFileSync(
@@ -878,6 +975,9 @@ test("v4 backend rejects shortened written-paper rubrics and keeps unreadable kn
   assert.equal(assessed.maxTotal,12);
   assert.equal(assessed.questions.length,2);
   assert.equal(assessed.questions[1].aiMarks,null);
+  assert.match(assessed.questions[1].reason,/marking criteria require manual verification/);
+  assert.match(assessed.questions[1].reason,/Five correct points/);
+  assert.equal(assessed.questions[1].evidence,"Point B");
   assert.equal(assessed.aiTotal,null);
   assert.equal(assessed.aiSubtotal,3);
 });
