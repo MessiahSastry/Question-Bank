@@ -199,7 +199,7 @@ test("direct visual teacher marking uses original images for grading and moderat
   for(const subject of ["MATHEMATICS","PHYSICS","CHEMISTRY","BIOLOGY","ENGLISH","TELUGU","HINDI","SOCIAL STUDIES"])assert(requests[2].content[0].text.includes(subject));
   assert.equal(outputs.length,0);
   requests.length=0; outputs.push({questions:[{...initial.questions[0],aiMarks:4,needsVerification:false}]});
-  job.paper.visualRubricV7={version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)};
+  job.paper.visualRubricV8={version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)};
   const full=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(full.questions[0].aiMarks,4);
   assert.equal(requests.length,1,"Confident full-credit paper uses cached rubric and one visual grading call");
@@ -234,7 +234,7 @@ test("invalid OR selections are recovered visually or withheld in a provisional 
   const record=(number,aiMarks,counted=true)=>({number,aiMarks,counted,pages:[1],reason:"Visible work",evidence:"Evidence",mappingStatus:"numbered",matchBasis:"Visible numbered answer"});
   const initial={questions:[record("1",2),record("2a",4),record("2b",3)]};
   let outputs=[initial,{questions:[record("2a",4,true),record("2b",3,false)]}], requests=[];
-  const args={job:{id:"j",claim:"c",paper:{visualRubricV7:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV8:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
   const recovered=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(recovered.questions.filter(q=>q.counted).length,2);
   assert.match(recovered.summary,/6 \/ 6/);
@@ -254,7 +254,7 @@ test("unnumbered and reordered graph answers are assessed by content; uncertain 
   const missed={number:"33a",aiMarks:0,counted:true,pages:[],reason:"Not located",evidence:"",mappingStatus:"unattempted",matchBasis:"No number found",allPagesChecked:true,unmatchedWorkChecked:false};
   const identified={...missed,aiMarks:7,pages:[1,2],reason:"Correct equations and graph; one error",mappingStatus:"content_matched",numberingIssue:"missing",matchBasis:"Both exact equations and intersection appear on pages 1 and 2"};
   let outputs=[{questions:[numbered,missed]},{questions:[numbered,identified]}],requests=[];
-  const args={job:{id:"j",claim:"c",paper:{visualRubricV7:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"},{type:"image/jpeg"},{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
+  const args={job:{id:"j",claim:"c",paper:{visualRubricV8:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"},{type:"image/jpeg"},{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}}};
   const result=await reviewJob({...args,renderPaper:mockPaperRender});
   assert.equal(result.questions[1].aiMarks,7);
   assert.match(result.questions[1].reason,/No marks deducted for numbering alone/);
@@ -367,7 +367,7 @@ test("senior examiner partial batches preserve accepted records and retry only u
  const verified=q=>({...q,aiMarks:2,reason:"Verified full credit"});
  const outputs=[{questions:initial},{questions:initial.slice(0,5).map(verified)},{questions:[verified(initial[5])]},{questions:initial.slice(6,11).map(verified)},{questions:[]}];
  const requests=[];
- const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV7:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV8:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
  assert.equal(result.questions.filter(q=>q.aiMarks===2).length,11);
  assert.equal(result.questions[11].aiMarks,1);
  assert.equal(result.questions[11].reviewPending,true);
@@ -384,7 +384,7 @@ test("valid but unresolved examiner records receive one targeted retry without r
  const missing={number:"5",counted:true,aiMarks:null,pages:[],reason:"Answer not located",evidence:"",mappingStatus:"uncertain",matchBasis:"Unnumbered continuation needs another look",needsVerification:true};
  const found={...resolved,number:"5",aiMarks:3,pages:[3],reason:"Three creditworthy points on the continuation",mappingStatus:"content_matched",numberingIssue:"missing",matchBasis:"Exact names and explanation match Q5 on page 3",needsVerification:false};
  const outputs=[{questions:[resolved,missing]},{questions:[resolved,missing]},{questions:[found]}],requests=[];
- const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV7:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:Array(3).fill({type:"image/jpeg"})},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV8:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:Array(3).fill({type:"image/jpeg"})},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
  assert.equal(result.questions[0].aiMarks,4);
  assert.equal(result.questions[1].aiMarks,3);
  assert.deepEqual(result.questions[1].pages,[3]);
@@ -399,7 +399,7 @@ test("an examiner score still flagged for verification cannot become a completed
  const rubric={maxTotal:4,choiceGroups:[],questions:[{number:"1",maxMarks:4,choiceGroup:null,question:"Explain",criteria:"Four marks"}]};
  const uncertain={number:"1",counted:true,aiMarks:3,pages:[1],reason:"A doubtful factual claim remains",evidence:"Visible claim",mappingStatus:"numbered",matchBasis:"Number and content match",needsVerification:true};
  const outputs=Array.from({length:3},()=>({questions:[{...uncertain}]}));
- const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV7:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async()=>({value:outputs.shift()}),renderPaper:mockPaperRender});
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV8:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async()=>({value:outputs.shift()}),renderPaper:mockPaperRender});
  assert.equal(result.questions[0].aiMarks,null);
  assert.match(result.questions[0].reason,/verification remains unresolved/i);
  assert.equal(outputs.length,0);
@@ -412,7 +412,7 @@ test("blocked cached criteria are rechecked individually before marking; verifie
  const record=(number,aiMarks)=>({number,counted:true,aiMarks,pages:[1],reason:"Correct supported response",evidence:"Visible response",mappingStatus:"numbered",matchBasis:"Number and content match"});
  const outputs=[{questions:[repaired]},{questions:[record("4",4),record("16",1)]}],requests=[];
  let paperReads=0,saved;
- const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV7:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async(route,b)=>{if(route.endsWith("/file")){if(b.paper)paperReads++;return Buffer.from("image");}saved=b.rubric;return {rubric:saved,rubricVersion:REVIEW_METHODOLOGY};},accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV8:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async(route,b)=>{if(route.endsWith("/file")){if(b.paper)paperReads++;return Buffer.from("image");}saved=b.rubric;return {rubric:saved,rubricVersion:REVIEW_METHODOLOGY};},accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
  assert.equal(paperReads,1);
  assert.equal(requests.length,2);
  assert.equal(saved.maxTotal,5);
@@ -429,7 +429,7 @@ test("criteria repair cannot invent a new maximum or remove a textbook-reference
   const rubric=cachedRubric({maxTotal:4,choiceGroups:[],questions:[{number:"4",maxMarks:4,choiceGroup:null,question:"Name the textbook author",criteria:"The textbook reference is not supplied",requiresManual:true}]});
   const assessment={number:"4",counted:true,aiMarks:4,pages:[1],reason:"Student wrote an author and works",evidence:"Visible author name",mappingStatus:"numbered",matchBasis:"Number and content match",needsVerification:false};
   const outputs=[{questions:[{...rubric.questions[0],requiresManual:false,criteria:"One name",verificationEvidence:"Claim without the textbook",verificationPages:[1],...repair}]},{questions:[assessment]}];
-  const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV7:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async()=>({value:outputs.shift()}),renderPaper:mockPaperRender});
+  const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV8:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async()=>({value:outputs.shift()}),renderPaper:mockPaperRender});
   assert.equal(result.questions[0].aiMarks,null);
   assert.match(result.questions[0].reason,/textbook reference is not supplied/);
   assert.match(result.questions[0].reason,/Student wrote an author and works/);
@@ -437,15 +437,15 @@ test("criteria repair cannot invent a new maximum or remove a textbook-reference
  }
 });
 
-test("v7 refreshes old textbook criteria and applies content-based marking in both visual stages",async()=>{
+test("v8 refreshes old textbook criteria and applies content-based marking in both visual stages",async()=>{
  const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
- assert.equal(REVIEW_METHODOLOGY,"visual-teacher-v7");
+ assert.equal(REVIEW_METHODOLOGY,"visual-teacher-v8");
  const rubric={maxTotal:2,choiceGroups:[],questions:[{number:"1",maxMarks:2,choiceGroup:null,question:"Explain condensation",criteria:"Cooling changes a gas into a liquid; credit an equivalent correct explanation"}]};
  const answer={number:"1",counted:true,aiMarks:2,pages:[1],reason:"Correct process explained in the student's own words",evidence:"Water vapour loses heat and changes into tiny drops",mappingStatus:"content_matched",numberingIssue:"missing",matchBasis:"The answer describes the exact cooling and state change asked in Q1",needsVerification:false};
  const outputs=[inventoryFor(rubric),rubric,{questions:[answer]},{questions:[answer]}],requests=[];
  const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV6:{version:"visual-teacher-v6",rubric:cachedRubric({...rubric,questions:[{...rubric.questions[0],criteria:"OLD_EXACT_TEXTBOOK_SENTENCE_REQUIRED",requiresManual:true}]})}},pages:[{type:"image/jpeg"}]},call:async(route,body)=>route.endsWith("/file")?Buffer.from("image"):({rubric:body.rubric,rubricVersion:body.rubricVersion}),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push({instructions:c,content:d});return {value:outputs.shift()}},renderPaper:mockPaperRender});
  assert.equal(result.questions[0].aiMarks,2);
- assert.equal(result.rubricVersion,"visual-teacher-v7");
+ assert.equal(result.rubricVersion,"visual-teacher-v8");
  assert.equal(requests.length,4,"An old methodology cannot retain strict cached textbook criteria");
  for(const request of requests){
   assert.match(request.instructions,/student's own words/);
@@ -455,5 +455,31 @@ test("v7 refreshes old textbook criteria and applies content-based marking in bo
   assert(!JSON.stringify(request.content).includes("OLD_EXACT_TEXTBOOK_SENTENCE_REQUIRED"));
  }
  assert.match(result.questions[0].reason,/No marks deducted for numbering alone/);
+ assert.equal(outputs.length,0);
+});
+
+test("long correct answers lose no marks for sentence limits and old length criteria are refreshed",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ const rubric={maxTotal:4,choiceGroups:[],questions:[{number:"1",maxMarks:4,choiceGroup:null,question:"Explain four ways to save water in not more than ten sentences",criteria:"One mark for each correct measure; accept additional correct explanations"}]};
+ const answer={number:"1",counted:true,aiMarks:3.5,pages:[1],reason:"Four correct measures; half a mark deducted for writing fifteen sentences",evidence:"Correct measures with additional explanations",mappingStatus:"numbered",matchBasis:"The numbered answer addresses the four requested measures",needsVerification:false};
+ const corrected={...answer,aiMarks:4,reason:"All four required measures are correct; additional explanation earns no penalty"};
+ let outputs=[inventoryFor(rubric),rubric,{questions:[answer]},{questions:[corrected]}],requests=[];
+ const args={job:{id:"j",claim:"c",paper:{visualRubricV7:{version:"visual-teacher-v7",rubric:cachedRubric({...rubric,questions:[{...rubric.questions[0],criteria:"OLD_SENTENCE_LIMIT_PENALTY: deduct half a mark above ten sentences"}]})}},pages:[{type:"image/jpeg"}]},call:async(route,body)=>route.endsWith("/file")?Buffer.from("image"):({rubric:body.rubric,rubricVersion:body.rubricVersion}),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push({instructions:c,content:d});return {value:outputs.shift()}},renderPaper:mockPaperRender};
+ const result=await reviewJob(args);
+ assert.equal(result.questions[0].aiMarks,4);
+ assert.equal(result.rubricVersion,"visual-teacher-v8");
+ assert.equal(requests.length,4);
+ for(const request of requests){
+  assert.match(request.instructions,/Do not deduct marks for writing more/);
+  assert.match(request.instructions,/printed or suggested word, sentence, line and page limits as guidance/);
+  assert.match(request.instructions,/Every deduction must identify an actual factual or reasoning error or missing required content/);
+  assert(!JSON.stringify(request.content).includes("OLD_SENTENCE_LIMIT_PENALTY"));
+ }
+ assert.equal(outputs.length,0);
+ const wrong={...answer,aiMarks:3,reason:"One measure gives factually incorrect advice"};
+ args.job.paper={visualRubricV8:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}};
+ outputs=[{questions:[wrong]},{questions:[wrong]}];
+ const partial=await reviewJob(args);
+ assert.equal(partial.questions[0].aiMarks,3,"Removing length penalties does not inflate marks for incorrect content");
  assert.equal(outputs.length,0);
 });

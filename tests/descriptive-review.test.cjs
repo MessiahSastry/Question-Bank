@@ -675,9 +675,9 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal(upgradedRubric.value.rubricVersion,"visual-teacher-v2");
   assert.deepEqual(upgradedRubric.value.rubric.paperReview,["Clear paper"]);
   const contentRubric={...rubric,printedDescriptiveTotal:12,inventory:{printedPaperTotal:12,separateMarks:0,scopeEvidence:"All questions answered in the booklet",coverageIncomplete:false,choiceGroups:[],questions:rubric.questions.map(({number,maxMarks,choiceGroup})=>({number,maxMarks,choiceGroup}))}};
-  const contentCriteria=await call("/worker/jobs/"+sid+"/rubric",credential,{claim:againJob.claim,rubricVersion:"visual-teacher-v7",rubric:contentRubric});
+  const contentCriteria=await call("/worker/jobs/"+sid+"/rubric",credential,{claim:againJob.claim,rubricVersion:"visual-teacher-v8",rubric:contentRubric});
   assert.equal(contentCriteria.status,200);
-  assert.equal(contentCriteria.value.rubricVersion,"visual-teacher-v7");
+  assert.equal(contentCriteria.value.rubricVersion,"visual-teacher-v8");
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
       claim: job.claim, model: "stale-model", report,
@@ -695,18 +695,18 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.equal((await call("/submissions/" + sid + "/history")).value.versions[0].report.aiTotal, 8);
   assert.equal((await call("/submissions/" + sid + "/review", "teacher", { revision: 2 })).status, 200);
   const retryJob = (await call("/worker/poll", credential, {})).value.job;
-  assert.equal(retryJob.paper.visualRubricV7.version,"visual-teacher-v7");
+  assert.equal(retryJob.paper.visualRubricV8.version,"visual-teacher-v8");
   const freshReport = structuredClone(report);
   freshReport.questions[0].aiMarks = 2;
   freshReport.summary = "Second independent review.";
   assert.equal(
     (await call("/worker/jobs/" + sid + "/complete", credential, {
-      claim: retryJob.claim, model: "test-model-2", report: {...freshReport,rubricVersion:"visual-teacher-v7"},
+      claim: retryJob.claim, model: "test-model-2", report: {...freshReport,rubricVersion:"visual-teacher-v8"},
     })).status,
     200,
   );
   assert.equal((await call("/submissions/" + sid)).value.submission.report.aiTotal, 7);
-  assert.equal((await call("/submissions/" + sid)).value.submission.report.rubricVersion,"visual-teacher-v7");
+  assert.equal((await call("/submissions/" + sid)).value.submission.report.rubricVersion,"visual-teacher-v8");
   assert.equal((await call("/submissions/" + sid)).value.submission.paperOutdated, false);
   const replacements = await Promise.all([
     call("/submissions", "teacher", script(context, 2)),
