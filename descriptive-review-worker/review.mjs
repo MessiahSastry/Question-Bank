@@ -303,16 +303,59 @@ export function chooseReviewModel(requested, catalog, fallback) {
     throw Error("The selected review model is no longer available. Refresh the model list and choose another model.");
   return selected;
 }
+// A readable question can have uncertain criteria without invalidating the
+// independently checked paper structure or the criteria for other questions.
+async function recoverQuestionCriteria(rubric, {run, openPaper, context, progress}) {
+  const targets=rubric.questions.filter(q=>q.requiresManual &&
+    !rubric.inventory.questions.find(x=>x.number===q.number)?.unreadable);
+  if(!targets.length)return rubric;
+  const paperImages=await openPaper(), pageCount=paperImages.filter(x=>x.type==="input_image").length;
+  let recovered=rubric;
+  for(let start=0;start<targets.length;start+=6){
+    const batch=targets.slice(start,start+6);
+    progress("Rechecking unresolved question-paper criteria: "+batch.map(q=>q.number).join(", "));
+    let result;
+    try{
+      result=await run([
+        t("Independently recheck ONLY the blocked marking criteria for these exact question IDs: "+JSON.stringify(batch.map(q=>q.number))+". Read the ORIGINAL QUESTION PAPER IMAGES, including the full passage, exact word, context, diagrams and printed subpart marks. Preserve every question ID, question wording, maximum and choice group. Establish the answer from the supplied passage/context or an explicit independently checked solution. Accept valid equivalent language and contextual usage; do not demand textbook wording unless the question requires it. Do not use a student's answer as a source. A textbook-specific identity, biographical fact, quotation or obscure vocabulary that cannot be verified from the supplied material must remain reference_required; do not invent a textbook, author, dictionary entry, page or URL. Unreadable original content must remain unreadable. For each target return {number, maxMarks, choiceGroup, criteria, requiresManual, verificationStatus, verificationEvidence, verificationPages}. verificationStatus must be verified, reference_required or unreadable. Use verified and requiresManual:false ONLY with a specific passage/context explanation or worked solution, a complete mark allocation and actual 1-based question-paper verificationPages. Otherwise retain requiresManual:true and explain exactly which source or clearer detail is needed. Return only {\"questions\":[...]}; do not return student marks, unrelated questions or a new paper structure. Academic context: "+context+"\n"+SUBJECTS+"\nBlocked criteria: "+JSON.stringify(batch)),
+        ...paperImages
+      ]);
+    }catch{continue;}
+    for(const expected of batch){
+      const hits=Array.isArray(result?.questions)?result.questions.filter(q=>q?.number===expected.number):[];
+      const q=hits[0];
+      if(hits.length!==1 || q.requiresManual!==false || q.verificationStatus!=="verified" ||
+        q.maxMarks!==expected.maxMarks || (q.choiceGroup??null)!==(expected.choiceGroup??null) ||
+        typeof q.criteria!=="string" || !q.criteria.trim() ||
+        typeof q.verificationEvidence!=="string" || !q.verificationEvidence.trim() || q.verificationEvidence.length>2000 ||
+        !Array.isArray(q.verificationPages) || !q.verificationPages.length ||
+        q.verificationPages.some(n=>!Number.isInteger(n)||n<1||n>pageCount))continue;
+      const criteria=q.criteria.trim()+"\nQuestion-paper verification (page "+[...new Set(q.verificationPages)].join(", ")+"): "+q.verificationEvidence.trim();
+      if(criteria.length>12000)continue;
+      const candidate={...recovered,questions:recovered.questions.map(row=>row.number===expected.number?{...row,criteria,requiresManual:false}:row)};
+      if(!rubricProblem(candidate)&&!coverageProblem(candidate))recovered=candidate;
+    }
+  }
+  return recovered;
+}
 export async function reviewJob({job, call, accessToken, model, progress = () => {}, inference = infer, renderPaper = renderQuestionPaper}) {
   const run = async content => (await inference(await accessToken(), model, SYSTEM, content)).value;
   const context = academicContext(job);
+  let paperImages;
+  const openPaper=async()=>{
+    if(!paperImages){
+      const pdf=await call("/worker/jobs/"+job.id+"/file",{claim:job.claim,paper:true},true);
+      progress("Rendering every question-paper page for direct visual reading");
+      paperImages=paperImageEvidence(await renderPaper(pdf));
+    }
+    return paperImages;
+  };
+  let rubricChanged=false;
   let rubric = job.paper.visualRubricV6?.version === REVIEW_METHODOLOGY ? job.paper.visualRubricV6.rubric : null;
-  if (rubric && (rubricProblem(rubric) || coverageProblem(rubric) || rubric.coverageIncomplete || rubric.questions.some(q=>q.requiresManual))) rubric = null;
+  if (rubric && (rubricProblem(rubric) || coverageProblem(rubric) || rubric.coverageIncomplete)) rubric = null;
   if (!rubric) {
     progress("Preparing subject-specific marking criteria");
-    const pdf = await call("/worker/jobs/" + job.id + "/file", {claim:job.claim,paper:true}, true);
-    progress("Rendering every question-paper page for direct visual reading");
-    const paperImages = paperImageEvidence(await renderPaper(pdf));
+    await openPaper();
     const visualPaperRule = "The ORIGINAL question-paper page images follow. Read them visually in their printed layout, in order, including every language script, underlined or highlighted words, options, mathematical symbols, equations, chemical formulae, tables, diagrams, figures and continuation pages. The images, not extracted PDF text, are the evidence. Inspect every supplied page at high detail. Never assume an absent value or a missing character merely because machine-extracted text would omit it. If a detail is genuinely unreadable in the image, identify its exact page and location; do not invent it. Preserve original language and meaningful notation.";
     const scopeRule = "Include EVERY question answered in the written answer booklet, regardless of format: MCQ, matching, assertion–reason, fill-in-the-blank, true/false, one-word, short and long answers, diagrams, maps and numerical problems. A one-mark or objective-format question is NOT automatically OMR. Exclude marks ONLY if the original PDF explicitly designates a separate OMR/objective answer sheet or separate internal assessment. If no such instruction exists, include all printed written questions. Preserve all OR alternatives, exact printed numbers and section allocations. Do not infer scope from the label Descriptive Review.";
     progress("Checking every printed question and section maximum");
@@ -363,7 +406,14 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
       result=inventoryRubric(recovered);
       if(!result||rubricProblem(result)||coverageProblem(result)) throw Error("The recovered marking criteria failed data-integrity validation.");
     }
-    const saved = await call("/worker/jobs/" + job.id + "/rubric", {claim:job.claim,rubricVersion:REVIEW_METHODOLOGY,rubric:result});
+    rubric=result;
+    rubricChanged=true;
+  }
+  const recovered=await recoverQuestionCriteria(rubric,{run,openPaper,context,progress});
+  rubricChanged ||= recovered!==rubric;
+  rubric=recovered;
+  if(rubricChanged){
+    const saved = await call("/worker/jobs/" + job.id + "/rubric", {claim:job.claim,rubricVersion:REVIEW_METHODOLOGY,rubric});
     if (saved.rubricVersion !== REVIEW_METHODOLOGY) throw Error("The school review service must be updated to support direct visual marking. No report was saved.");
     rubric = saved.rubric;
   }
@@ -386,7 +436,7 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   ]);
   const choiceIssues=[];
   let graded;
-  try { graded=validateVisualResult(initialReview,rubric,images.length,{checkChoices:false}); }
+  try { graded=structuredClone(validateVisualResult(initialReview,rubric,images.length,{checkChoices:false})); }
   catch(e) {
     const rows=Array.isArray(initialReview?.questions)?initialReview.questions:[];
     const recovered=rubric.questions.map(q=>{
@@ -474,7 +524,17 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
     const missing=[];
     for(const u of batch){
       const accepted=validUnit(checked?.questions,u,indices);
-      if(accepted)applyRows(accepted,indices);else missing.push(u);
+      if(!accepted){missing.push(u);continue;}
+      applyRows(accepted,indices);
+      // A valid JSON record is not necessarily a resolved assessment. Revisit
+      // semantic uncertainty once, keeping unrelated accepted units intact.
+      const unresolved=accepted.some(q=>{
+        if(byNumber.get(q.number).requiresManual)return false;
+        if(!q.counted&&q.mappingStatus==="unattempted"&&!q.pages.length)return false;
+        return q.needsVerification===true || q.aiMarks===null ||
+          (q.counted&&finishMapping({...q},indices.length===all.length).aiMarks===null);
+      });
+      if(unresolved)missing.push(u);
     }
     return missing;
   }
@@ -524,7 +584,7 @@ export async function reviewJob({job, call, accessToken, model, progress = () =>
   progress("Validating marks and preparing the final report");
   const questions = graded.questions.map(({needsVerification,mappingStatus,numberingIssue,matchBasis,allPagesChecked,unmatchedWorkChecked,...q})=>{
     const expected=rubric.questions.find(x=>x.number===q.number);
-    return {...q,reviewPending:pending.has(q.number)&&q.aiMarks!==null,teacherMarks:null,reason:q.reason.slice(0,6000),...(expected.requiresManual ? {aiMarks:null,reason:("Question-paper content or marking criteria require manual verification. "+expected.criteria).slice(0,6000)} : {})};
+    return {...q,reviewPending:pending.has(q.number)&&q.aiMarks!==null,teacherMarks:null,reason:q.reason.slice(0,6000),...(expected.requiresManual ? {aiMarks:null,reason:("Question-paper content or marking criteria require manual verification. "+expected.criteria+" Answer assessment: "+q.reason).slice(0,6000)} : {})};
   });
   // Deterministic summary avoids a further model call and cannot contradict moderated scores.
   const counted = questions.filter(q=>q.counted), uncertain = counted.filter(q=>q.aiMarks===null), pendingRows=counted.filter(q=>q.reviewPending);

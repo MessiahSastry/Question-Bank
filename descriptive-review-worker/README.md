@@ -25,6 +25,10 @@ After the current review finishes, stop the running program with **Ctrl+C**. Dow
 
 The worker publishes only the account’s available model IDs/names and default model. It refreshes the list while idle and before each review, validates the requested model again, and pins that model for every inference call in the job. A retired/unavailable requested model interrupts the review with a clear message instead of substituting another model. Reports contain only AI marks; teacher annotations and marks are ignored by the new review pipeline.
 
+Readable questions with unresolved criteria receive a focused reread of the original question-paper images before marking. Verified paper structure and other criteria are reused. A repair must preserve the question maximum and choice group and supply a specific solution/context explanation and question-paper page references. Unreadable questions and textbook facts that cannot be established from the supplied material remain unresolved; the worker does not currently retrieve textbooks or dictionary references automatically.
+
+Examiner responses are checked for unresolved assessment as well as valid JSON. An unlocated answer, uncertain mapping or score still flagged for verification gets one targeted retry with all original answer images. Other accepted questions remain intact, and genuinely unresolved scores stay provisional or unscored. Reports retain the answer assessment alongside any unresolved criteria and distinguish the maximum of questions with marks from marks still awaiting assessment.
+
 If OpenAI does not authorise this client/account for plan usage, setup stops and displays the error. Uploaded papers remain stored; no paid API route is used. Limits are shared with your existing ChatGPT usage. Manage them at [ChatGPT usage settings](https://chatgpt.com/settings/usage). Do not enable extra paid credits unless you choose to do so separately.
 
 ## Subsequent use

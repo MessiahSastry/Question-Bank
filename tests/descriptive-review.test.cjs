@@ -878,6 +878,9 @@ test("v4 backend rejects shortened written-paper rubrics and keeps unreadable kn
   assert.equal(assessed.maxTotal,12);
   assert.equal(assessed.questions.length,2);
   assert.equal(assessed.questions[1].aiMarks,null);
+  assert.match(assessed.questions[1].reason,/marking criteria require manual verification/);
+  assert.match(assessed.questions[1].reason,/Five correct points/);
+  assert.equal(assessed.questions[1].evidence,"Point B");
   assert.equal(assessed.aiTotal,null);
   assert.equal(assessed.aiSubtotal,3);
 });

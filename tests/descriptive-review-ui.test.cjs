@@ -362,6 +362,27 @@ require("node:test")(
       assert(!$("reportContent").textContent.includes("Teacher"));
       assert(!$("reportContent").textContent.includes("Correction review"));
       assert($("reportContent").textContent.includes("earlier question paper"));
+      $("reportDialog").close();
+      const originalReport=rows[0].report;
+      rows[0].report={...originalReport,maxTotal:70,aiTotal:null,aiSubtotal:53,provisional:true,questions:[
+        {...report.questions[0],maxMarks:61,aiMarks:53},
+        ...[4,4,1].map((maxMarks,i)=>({...report.questions[0],number:String(i+2),maxMarks,aiMarks:null})),
+        {...report.questions[0],number:"unused OR",maxMarks:8,aiMarks:null,counted:false}
+      ]};
+      rows[0].paperOutdated=false;
+      rows[0].displayStatus="completed";
+      $("refreshBtn").click();
+      await wait(()=>$("stats").textContent.includes("Verification required: 1"));
+      w.document.querySelector("[data-action=report]").click();
+      assert($("reportContent").textContent.includes("Questions with marks: 53 / 61"));
+      assert($("reportContent").textContent.includes("Questions awaiting marks: 9 marks"));
+      $("reportDialog").close();
+      rows[0].report=originalReport;
+      rows[0].paperOutdated=true;
+      rows[0].displayStatus="paper_updated";
+      $("refreshBtn").click();
+      await wait(()=>w.document.querySelector(".badge.paper_updated"));
+      w.document.querySelector("[data-action=report]").click();
       $("downloadPdfBtn").click();
       await wait(() => pdfSaved);
       $("reportDialog").close();

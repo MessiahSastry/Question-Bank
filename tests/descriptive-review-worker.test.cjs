@@ -376,3 +376,63 @@ test("senior examiner partial batches preserve accepted records and retry only u
  assert(requests[4][0].text.includes('exact target question IDs only: ["12"]'));
  assert.equal(outputs.length,0);
 });
+
+test("valid but unresolved examiner records receive one targeted retry without rerunning resolved questions",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ const rubric={maxTotal:8,choiceGroups:[],questions:["1","5"].map(number=>({number,maxMarks:4,choiceGroup:null,question:"Question "+number,criteria:"Four marks"}))};
+ const resolved={number:"1",counted:true,aiMarks:4,pages:[1],reason:"Four correct points",evidence:"Visible answer",mappingStatus:"numbered",matchBasis:"Number and content match"};
+ const missing={number:"5",counted:true,aiMarks:null,pages:[],reason:"Answer not located",evidence:"",mappingStatus:"uncertain",matchBasis:"Unnumbered continuation needs another look",needsVerification:true};
+ const found={...resolved,number:"5",aiMarks:3,pages:[3],reason:"Three creditworthy points on the continuation",mappingStatus:"content_matched",numberingIssue:"missing",matchBasis:"Exact names and explanation match Q5 on page 3",needsVerification:false};
+ const outputs=[{questions:[resolved,missing]},{questions:[resolved,missing]},{questions:[found]}],requests=[];
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV6:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:Array(3).fill({type:"image/jpeg"})},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
+ assert.equal(result.questions[0].aiMarks,4);
+ assert.equal(result.questions[1].aiMarks,3);
+ assert.deepEqual(result.questions[1].pages,[3]);
+ assert.equal(requests.length,3);
+ assert(requests[2][0].text.includes('exact target question IDs only: ["5"]'));
+ assert.equal(requests[2].filter(x=>x.type==="input_image").length,3);
+ assert.equal(outputs.length,0);
+});
+
+test("an examiner score still flagged for verification cannot become a completed mark",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ const rubric={maxTotal:4,choiceGroups:[],questions:[{number:"1",maxMarks:4,choiceGroup:null,question:"Explain",criteria:"Four marks"}]};
+ const uncertain={number:"1",counted:true,aiMarks:3,pages:[1],reason:"A doubtful factual claim remains",evidence:"Visible claim",mappingStatus:"numbered",matchBasis:"Number and content match",needsVerification:true};
+ const outputs=Array.from({length:3},()=>({questions:[{...uncertain}]}));
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV6:{version:REVIEW_METHODOLOGY,rubric:cachedRubric(rubric)}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async()=>({value:outputs.shift()}),renderPaper:mockPaperRender});
+ assert.equal(result.questions[0].aiMarks,null);
+ assert.match(result.questions[0].reason,/verification remains unresolved/i);
+ assert.equal(outputs.length,0);
+});
+
+test("blocked cached criteria are rechecked individually before marking; verified paper structure is reused",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ const rubric=cachedRubric({maxTotal:5,choiceGroups:[],questions:[{number:"4",maxMarks:4,choiceGroup:null,question:"Explain the passage",criteria:"Passage interpretation needs verification",requiresManual:true},{number:"16",maxMarks:1,choiceGroup:null,question:"Use the word in context",criteria:"One correct contextual sentence"}]});
+ const repaired={...rubric.questions[0],requiresManual:false,criteria:"Two supported ideas, two marks each",verificationStatus:"verified",verificationEvidence:"The two supporting ideas are explicit in the passage on question-paper page 1",verificationPages:[1]};
+ const record=(number,aiMarks)=>({number,counted:true,aiMarks,pages:[1],reason:"Correct supported response",evidence:"Visible response",mappingStatus:"numbered",matchBasis:"Number and content match"});
+ const outputs=[{questions:[repaired]},{questions:[record("4",4),record("16",1)]}],requests=[];
+ let paperReads=0,saved;
+ const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV6:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async(route,b)=>{if(route.endsWith("/file")){if(b.paper)paperReads++;return Buffer.from("image");}saved=b.rubric;return {rubric:saved,rubricVersion:REVIEW_METHODOLOGY};},accessToken:async()=>"t",model:"m",inference:async(a,b,c,d)=>{requests.push(d);return {value:outputs.shift()}},renderPaper:mockPaperRender});
+ assert.equal(paperReads,1);
+ assert.equal(requests.length,2);
+ assert.equal(saved.maxTotal,5);
+ assert.equal(saved.questions[0].requiresManual,false);
+ assert.deepEqual(saved.inventory,rubric.inventory);
+ assert.equal(result.questions[0].aiMarks,4);
+ assert.equal(result.questions[1].aiMarks,1);
+ assert.equal(outputs.length,0);
+});
+
+test("criteria repair cannot invent a new maximum or remove a textbook-reference blocker",async()=>{
+ const {reviewJob,REVIEW_METHODOLOGY}=await import("../descriptive-review-worker/review.mjs");
+ for(const repair of [{maxMarks:8,verificationStatus:"verified"},{maxMarks:4,verificationStatus:"reference_required"}]){
+  const rubric=cachedRubric({maxTotal:4,choiceGroups:[],questions:[{number:"4",maxMarks:4,choiceGroup:null,question:"Name the textbook author",criteria:"The textbook reference is not supplied",requiresManual:true}]});
+  const assessment={number:"4",counted:true,aiMarks:4,pages:[1],reason:"Student wrote an author and works",evidence:"Visible author name",mappingStatus:"numbered",matchBasis:"Number and content match",needsVerification:false};
+  const outputs=[{questions:[{...rubric.questions[0],requiresManual:false,criteria:"One name",verificationEvidence:"Claim without the textbook",verificationPages:[1],...repair}]},{questions:[assessment]}];
+  const result=await reviewJob({job:{id:"j",claim:"c",paper:{visualRubricV6:{version:REVIEW_METHODOLOGY,rubric}},pages:[{type:"image/jpeg"}]},call:async()=>Buffer.from("image"),accessToken:async()=>"t",model:"m",inference:async()=>({value:outputs.shift()}),renderPaper:mockPaperRender});
+  assert.equal(result.questions[0].aiMarks,null);
+  assert.match(result.questions[0].reason,/textbook reference is not supplied/);
+  assert.match(result.questions[0].reason,/Student wrote an author and works/);
+  assert.equal(outputs.length,0);
+ }
+});

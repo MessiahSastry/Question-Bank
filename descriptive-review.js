@@ -997,6 +997,11 @@
   }
   function reportMarkup(submission, r) {
     const c = submission.context;
+    const counted=(r.questions || []).filter(q=>q.counted),
+      maximum=rows=>Math.round(rows.reduce((sum,q)=>sum+q.maxMarks,0)*100)/100,
+      scoredMaximum=maximum(counted.filter(q=>q.aiMarks!=null)),
+      unscoredMaximum=maximum(counted.filter(q=>q.aiMarks==null)),
+      pendingMaximum=maximum(counted.filter(q=>q.aiMarks!=null&&q.reviewPending));
     const list = (items) => {
       const values = (items || []).map(aiNarrative).filter(Boolean);
       return values.length
@@ -1014,6 +1019,8 @@
         (r.coverageIncomplete ? "Provisional assessed-question subtotal: " : r.provisional ? "Review provisional subtotal: " : "Review total: ") +
         esc(r.aiTotal ?? r.aiSubtotal) + " / " + esc(r.maxTotal)) + "</strong>" +
         (r.printedPaperTotal != null ? "<p>Printed examination maximum: <strong>" + esc(r.printedPaperTotal) + "</strong>" + (r.printedWrittenMaximum != null && r.printedWrittenMaximum !== r.printedPaperTotal ? " · Written-assessment maximum: " + esc(r.printedWrittenMaximum) : "") + "</p>" : "") +
+        (r.provisional && counted.length ? "<p>" + (noVerifiedMarks(r) ? "" : "Questions with marks: " + esc(r.aiSubtotal) + " / " + esc(scoredMaximum) + ". ") +
+          "Questions awaiting marks: " + esc(unscoredMaximum) + " marks." + (pendingMaximum ? " Pending examiner checks: " + esc(pendingMaximum) + " marks." : "") + "</p>" : "") +
         (r.coverageIncomplete ? "<p>Assessed-question maximum: " + esc(r.maxTotal) + ". The examination maximum or question coverage requires verification. This is not a final examination score." +
           (r.printedPaperTotal == null && r.printedDescriptiveTotal != null ? " Printed written-assessment maximum: " + esc(r.printedDescriptiveTotal) + "." : "") + "</p>"
           : noVerifiedMarks(r) ? "<p>All counted answers remain unscored. This is not a zero score.</p>" : r.provisional ? "<p>Unscored answers or pending examiner checks remain. This is a provisional subtotal.</p>" : "") + "</div>",
