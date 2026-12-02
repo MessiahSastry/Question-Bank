@@ -476,6 +476,7 @@ module.exports = function createReviewRouter({
               visualRubricV5: paper.visualRubricV5 || null,
               visualRubricV6: paper.visualRubricV6 || null,
               visualRubricV7: paper.visualRubricV7 || null,
+              visualRubricV8: paper.visualRubricV8 || null,
             },
           };
           break;
@@ -526,8 +527,8 @@ module.exports = function createReviewRouter({
       const worker = await workerAuth(req),
         r = await claimed(req, worker);
       const version = req.body.rubricVersion;
-      if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version)) C.fail("Unsupported marking methodology.", 409);
-      const rubric = C.validateRubric(req.body.rubric,{allowIncomplete:["visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version),requireInventory:["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version)});
+      if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version)) C.fail("Unsupported marking methodology.", 409);
+      const rubric = C.validateRubric(req.body.rubric,{allowIncomplete:["visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version),requireInventory:["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version)});
       if (version) rubric.paperReview = Array.isArray(req.body.rubric.paperReview) ? req.body.rubric.paperReview.filter(x=>typeof x==="string").slice(0,30).map(x=>x.slice(0,3000)) : [];
       let actual;
       await transaction(r.paperId, async (old, tx) => {
@@ -535,8 +536,8 @@ module.exports = function createReviewRouter({
         if (!old || old.revision !== r.paperRevision || !matchesPaper(r, latest))
           C.fail("Question paper changed.", 409);
         if (version) {
-          const slot = version === "visual-teacher-v7" ? "visualRubricV7" : version === "visual-teacher-v6" ? "visualRubricV6" : version === "visual-teacher-v5" ? "visualRubricV5" : version === "visual-teacher-v4" ? "visualRubricV4" : version === "visual-teacher-v3" ? "visualRubricV3" : "visualRubric";
-          actual = old[slot]?.version === version && (!["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version) || (!old[slot].rubric.coverageIncomplete && !old[slot].rubric.questions.some(q=>q.requiresManual))) ? old[slot].rubric : rubric;
+          const slot = version === "visual-teacher-v8" ? "visualRubricV8" : version === "visual-teacher-v7" ? "visualRubricV7" : version === "visual-teacher-v6" ? "visualRubricV6" : version === "visual-teacher-v5" ? "visualRubricV5" : version === "visual-teacher-v4" ? "visualRubricV4" : version === "visual-teacher-v3" ? "visualRubricV3" : "visualRubric";
+          actual = old[slot]?.version === version && (!["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version) || (!old[slot].rubric.coverageIncomplete && !old[slot].rubric.questions.some(q=>q.requiresManual))) ? old[slot].rubric : rubric;
           old[slot] = {version,rubric:actual};
         } else {
           actual = old.rubric || rubric;
@@ -568,8 +569,8 @@ module.exports = function createReviewRouter({
           return resetForPaper(old, latest);
         }
         const version = req.body.report?.rubricVersion;
-        if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7"].includes(version)) C.fail("Unsupported marking methodology.", 409);
-        const cached = version === "visual-teacher-v7" ? latest.visualRubricV7 : version === "visual-teacher-v6" ? latest.visualRubricV6 : version === "visual-teacher-v5" ? latest.visualRubricV5 : version === "visual-teacher-v4" ? latest.visualRubricV4 : version === "visual-teacher-v3" ? latest.visualRubricV3 : latest.visualRubric;
+        if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version)) C.fail("Unsupported marking methodology.", 409);
+        const cached = version === "visual-teacher-v8" ? latest.visualRubricV8 : version === "visual-teacher-v7" ? latest.visualRubricV7 : version === "visual-teacher-v6" ? latest.visualRubricV6 : version === "visual-teacher-v5" ? latest.visualRubricV5 : version === "visual-teacher-v4" ? latest.visualRubricV4 : version === "visual-teacher-v3" ? latest.visualRubricV3 : latest.visualRubric;
         const criteria = version ? (cached?.version === version ? cached.rubric : null) : latest.rubric;
         if (!criteria) C.fail("Marking criteria are missing.", 409);
         const model = C.text(req.body.model, 120);
