@@ -306,6 +306,7 @@ server.listen(PORT, "127.0.0.1", () =>
       ORIGIN +
       "\nCorrection methodology: " + REVIEW_METHODOLOGY +
       "\nReference search: official online sources" +
+      "\nReport format: student-friendly feedback" +
       "\nOpen this local address to connect your ChatGPT plan.",
   ),
 );

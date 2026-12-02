@@ -860,6 +860,25 @@ test("reference provenance survives saved criteria and reports while unsafe link
  assert.equal(result.questions[1].referenceSources[0].basis,"verified_reference_note");
 });
 
+test("student corrections are retained only for verified assessed deductions",()=>{
+ const raw=structuredClone(report),correction={creditSummary:"You explained the sacrifices.",deductionReason:"You did not connect them to Mandela's role.",correctAnswer:"Mandela represented their collective struggle.",correctionType:"complete_answer",correctionVerified:true,nextStep:"Connect the person with the event."};
+ Object.assign(raw.questions[0],correction);
+ const criteria=C.validateRubric(rubric),saved=C.validateReport(raw,criteria,1);
+ assert.equal(saved.questions[0].aiMarks,3);assert.equal(saved.questions[0].correctAnswer,correction.correctAnswer);assert.equal(saved.questions[0].correctionType,"complete_answer");
+ raw.questions[0].correctionVerified=false;
+ assert.equal(C.validateReport(raw,criteria,1).questions[0].correctAnswer,"");
+ raw.questions[0].correctionVerified=true;raw.questions[0].reviewPending=true;
+ assert.equal(C.validateReport(raw,criteria,1).questions[0].correctAnswer,"");
+ raw.questions[0].reviewPending=false;raw.questions[0].aiMarks=4;
+ const full=C.validateReport(raw,criteria,1).questions[0];assert.equal(full.deductionReason,"");assert.equal(full.correctAnswer,"");assert.equal(full.nextStep,"");
+ raw.questions[0].aiMarks=3;raw.questions[0].correctionType="invented";
+ assert.equal(C.validateReport(raw,criteria,1).questions[0].correctAnswer,"");
+ raw.questions[0].correctionType="corrected_work";raw.questions[0].correctAnswer="x".repeat(4500);raw.questions[0].deductionReason="y".repeat(1500);
+ const bounded=C.validateReport(raw,criteria,1).questions[0];assert.equal(bounded.correctAnswer.length,4000);assert.equal(bounded.deductionReason.length,1200);
+ const blocked={...criteria,questions:criteria.questions.map((q,i)=>i?q:{...q,requiresManual:true})};
+ assert.equal(C.validateReport(raw,blocked,1).questions[0].correctAnswer,"");
+});
+
 async function pendingFixture(t){
  const f=await appendFixture(t),crypto=require("node:crypto"),uuid=crypto.randomUUID(),token="test-worker-token",workerId="worker_"+uuid,credential="worker."+uuid+"."+token;
  const criteria=C.validateRubric(rubric),paperId=C.key("paper",f.original.context),current=structuredClone(f.original);

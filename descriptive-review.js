@@ -1144,6 +1144,30 @@
       return '<br><small>Reference: <a href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">'+esc(source.title)+'</a>'+(pages.length?' · PDF page(s) '+esc(pages.join(", ")):'')+(source.basis==="verified_reference_note"?' · verified source note':' · online reference')+'</small>';
     }).join("");
   }
+  function questionReviewMarkup(q,submission,interactive) {
+    const settled=q.counted&&Number.isFinite(q.aiMarks)&&!q.reviewPending,
+      deducted=settled&&q.aiMarks<q.maxMarks,
+      correctionLabels={complete_answer:"A complete answer",corrected_work:"Corrected work",improved_excerpt:"A better version of this part"},
+      correction=deducted&&q.correctionVerified===true&&correctionLabels[q.correctionType]&&typeof q.correctAnswer==="string"&&q.correctAnswer.trim(),
+      brief=typeof q.creditSummary==="string"?q.creditSummary.trim():"",
+      block=(label,text,kind="")=>text?'<div class="feedback-block '+kind+'"><strong class="feedback-label">'+esc(label)+'</strong><div>'+esc(text)+'</div></div>':"";
+    let body="";
+    if(!q.counted)body=block("Choice note",reviewText(q.reason),"review-note");
+    else if(!settled)body=reportIssue(q)+block("Review note",reviewText(q.reason),"review-note");
+    else {
+      body=block("What you did correctly",brief);
+      if(deducted&&q.deductionReason){
+        const lost=Math.round((q.maxMarks-q.aiMarks)*100)/100,amount=lost===0.5?"½":String(lost);
+        body+=block("Why you lost "+amount+(lost===1||lost===0.5?" mark":" marks"),q.deductionReason);
+      }else if(!brief||deducted)body+=block("Review note",reviewText(q.reason),"review-note");
+      if(correction)body+=block(correctionLabels[q.correctionType],q.correctAnswer,"answer-example");
+      if(deducted)body+=block("Remember",q.nextStep);
+    }
+    const legacyEvidence=(!settled||!brief||(deducted&&!q.deductionReason))&&q.evidence?'<p class="answer-evidence"><strong>From your answer:</strong> '+esc(q.evidence)+'</p>':"";
+    const marks=q.counted?(q.aiMarks==null?"Awaiting marks":esc(q.aiMarks)+" / "+esc(q.maxMarks)+(q.reviewPending?" (provisional)":"")):"Not counted";
+    return '<section class="question-review'+(!q.counted?' choice-note':'')+'"><div class="question-heading"><strong>Question '+esc(q.number)+(q.topic?' · '+esc(q.topic):'')+'</strong><span class="question-score">Marks: '+marks+'</span></div>'+body+legacyEvidence+
+      '<div class="answer-support"><small>Answer page(s): '+esc(q.pages.join(", ")||"Not located")+'</small>'+reportReferences(q)+(interactive&&submission.id&&q.pages.length?'<br><button type="button" data-evidence-question="'+esc(q.number)+'">View answer</button>':"")+'</div></section>';
+  }
   function reportMarkup(submission, r, interactive=true) {
     const c = submission.context;
     const counted=(r.questions || []).filter(q=>q.counted),
@@ -1176,13 +1200,8 @@
       r.coverageIncomplete ? '<h3>Question-paper discrepancies — verification required</h3>' + list(r.paperIssues) : "",
       r.reviewStrategy==="affected_questions"?'<p>Pending and linked questions were rechecked. Other confirmed marks were retained.</p>':"",
       "<p>" + esc(noVerifiedMarks(r) ? "All identified counted questions remain unscored. Verify the question-paper and answer evidence before finalising marks." : aiNarrative(r.summary)) + "</p><h3>Question-wise assessment</h3>",
-      '<table><colgroup><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:70%"></colgroup>',
-      "<thead><tr><th>Q.</th><th>Max.</th><th>Marks</th><th>Explanation and evidence</th></tr></thead><tbody>",
-      (!r.questions.length ? '<tr><td colspan="4">No reliably identifiable questions. No assessment marks assigned.</td></tr>' : "") + r.questions.map((q) => "<tr><td>" + esc(q.number) + (q.counted ? "" : " (not counted)") +
-        "</td><td>" + esc(q.maxMarks) + "</td><td>" + esc(q.aiMarks ?? "Unscored") + (q.reviewPending ? " (provisional)" : "") +
-        "</td><td>" + reportIssue(q) + esc(reviewText(q.reason)) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") + reportReferences(q) +
-        "<br><small>Page(s): " + esc(q.pages.join(", ") || "Not located") + "</small>" + (interactive && submission.id && q.pages.length ? '<br><button type="button" data-evidence-question="' + esc(q.number) + '">View answer</button>' : "") + "</td></tr>").join(""),
-      "</tbody></table><h3>Student’s strengths</h3>", list(r.strengths),
+      !r.questions.length?'<p>No reliably identifiable questions. No assessment marks assigned.</p>':r.questions.map(q=>questionReviewMarkup(q,submission,interactive)).join(""),
+      "<h3>Student’s strengths</h3>", list(r.strengths),
       "<h3>Areas for improvement</h3>", list(r.improvements),
       "<h3>Question-paper review</h3>", list(r.paperReview),
       "<p><small>" + esc("Marking criteria based on the uploaded question paper.") + "<br>Question-paper version " + esc(submission.paperRevision) +
