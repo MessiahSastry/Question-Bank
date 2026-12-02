@@ -23,6 +23,8 @@
     request: 0,
     queueRequest: 0,
     urls: [],
+    evidenceUrls: [],
+    evidenceRequest: 0,
     currentReport: null,
     pendingReview: null,
     reviewStarting: false,
@@ -904,6 +906,7 @@
     const rows = all.filter(
       (r) => !$("status").value || r.displayStatus === $("status").value,
     );
+    renderRevisionFocus(rows);
     $("combinedBtn").disabled = !rows.some(
       (r) => r.status === "completed" && r.report && !r.paperOutdated,
     );
@@ -911,13 +914,34 @@
       ? rows
           .map(
             (r) =>
-              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Previous report preserved. The Academic In-charge can preview, change the set or review again.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + (noVerifiedMarks(r.report) ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button><button data-action="add-pages" data-id="${esc(r.id)}" ${["queued", "reviewing"].includes(r.status) ? 'disabled title="Wait for the current review to finish"' : r.pages.length >= 30 ? 'disabled title="Maximum of 30 pages reached"' : ""}>Add Pages</button><button data-action="preview-paper" data-id="${esc(r.id)}">Preview Question Paper</button>${(["pending","failed","needs_images"].includes(r.status) && !r.report) || (S.inCharge && r.status === "completed" && r.report) ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${!r.paperArchived || S.inCharge ? `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Previous report preserved. The Academic In-charge can preview, change the set or review again.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + (noVerifiedMarks(r.report) ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button><button data-action="add-pages" data-id="${esc(r.id)}" ${["queued", "reviewing"].includes(r.status) ? 'disabled title="Wait for the current review to finish"' : r.pages.length >= 30 ? 'disabled title="Maximum of 30 pages reached"' : ""}>Add Pages</button><button data-action="preview-paper" data-id="${esc(r.id)}">Preview Question Paper</button>${(["pending","failed","needs_images"].includes(r.status) && !r.report) || (S.inCharge && r.status === "completed" && r.report) ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${!r.paperArchived || S.inCharge ? `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}` : ""}${pendingRecheckAvailable(r) ? `<button data-action="recheck-pending" data-id="${esc(r.id)}">Recheck Pending Questions</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
       : '<div class="empty">No submissions match these filters.</div>';
   }
-  async function confirmReview(submission, again) {
-    S.pendingReview = { submission, again };
+  function renderRevisionFocus(rows) {
+    const groups=new Map();
+    for(const submission of rows){
+      if(submission.status!=="completed"||!submission.report||submission.paperOutdated)continue;
+      for(const question of submission.report.questions || []){
+        if(!question.counted||question.aiMarks==null||question.reviewPending||!Number.isFinite(question.aiMarks)||!(question.maxMarks>0)||typeof question.topic!=="string"||!question.topic.trim())continue;
+        const c=submission.context, topic=question.topic.trim(), key=JSON.stringify([c.classId,c.subject,c.examId,topic.normalize("NFC").toLowerCase()]);
+        if(!groups.has(key))groups.set(key,{label:c.className+" · "+c.subject+" · "+c.examName,topic,assessed:0,needs:0});
+        const group=groups.get(key);group.assessed++;
+        if(question.aiMarks<question.maxMarks)group.needs++;
+      }
+    }
+    const focus=[...groups.values()].filter(row=>row.needs).sort((a,b)=>b.needs-a.needs||b.needs/b.assessed-a.needs/a.assessed).slice(0,12);
+    $("revisionFocus").hidden=!focus.length;
+    $("revisionFocusRows").innerHTML=focus.map(row=>"<tr><td>"+esc(row.label)+"</td><td>"+esc(row.topic)+"</td><td>"+row.assessed+"</td><td>"+row.needs+"</td></tr>").join("");
+  }
+  function pendingRecheckAvailable(submission) {
+    return submission.status==="completed"&&!submission.paperOutdated&&(!submission.paperArchived||S.inCharge)&&submission.report?.rubricVersion==="visual-teacher-v9"&&!submission.report.coverageIncomplete&&submission.report.questions.some(q=>q.counted&&(q.aiMarks==null||q.reviewPending));
+  }
+  async function confirmReview(submission, again, pendingOnly=false) {
+    S.pendingReview = { submission, again, pendingOnly };
+    $("reviewScopeNote").hidden=!pendingOnly;
+    $("reviewScopeNote").textContent=pendingOnly?"Pending questions and linked choices will be rechecked. Other confirmed marks will be retained. A changed question paper or marking setup requires a full review.":"";
     $("archivedReviewNotice").hidden = !submission.paperArchived;
     $("startReviewBtn").textContent = submission.paperArchived ? "Use Archived Paper and Review" : "Start Review";
     $("modelError").hidden = true;
@@ -927,21 +951,21 @@
   }
   async function startReview() {
     if (!S.pendingReview || S.reviewStarting) return;
-    const { submission: r, again } = S.pendingReview;
+    const { submission: r, again, pendingOnly } = S.pendingReview;
     S.reviewStarting = true;
     $("modelError").hidden = true;
     $("startReviewBtn").disabled = true;
     $("cancelModelBtn").disabled = true;
     try {
       await request("/submissions/" + r.id + "/review", {
-        method: "POST", body: { revision: r.revision, again, ...(r.paperArchived ? { useArchivedPaper: true } : {}) },
+        method: "POST", body: { revision: r.revision, again, ...(pendingOnly?{pendingOnly:true}:{}), ...(r.paperArchived ? { useArchivedPaper: true } : {}) },
       });
       S.pendingReview = null;
       $("modelDialog").close();
       notify("Review queued successfully.", "success");
       confirmSaved(
-        again ? "Sent for review again" : "Sent for review",
-        again
+        pendingOnly ? "Pending questions queued" : again ? "Sent for review again" : "Sent for review",
+        pendingOnly ? "Pending and linked questions have been queued. Other confirmed marks will be retained; your earlier report is available under Previous Versions." : again
           ? "A fresh review has been queued using the uploaded answer pages. Your earlier report is available under Previous Versions."
           : "This paper has been queued for review. The report will appear here when it is complete.",
       );
@@ -1016,8 +1040,9 @@
           break;
         }
         case "review":
+        case "recheck-pending":
         case "review-again": {
-          await confirmReview(r, button.dataset.action === "review-again");
+          await confirmReview(r, button.dataset.action !== "review", button.dataset.action === "recheck-pending");
           break;
         }
         case "clearer": {
@@ -1089,7 +1114,13 @@
   function noVerifiedMarks(r) {
     return r.assessmentUnavailable === true || (Array.isArray(r.questions) && !r.questions.some(q=>q.counted && q.aiMarks!=null));
   }
-  function reportMarkup(submission, r) {
+  const verificationLabels={answer_not_located:"Answer not located",answer_mapping:"Answer match needs checking",unclear_image:"Answer image unclear",missing_page:"Possible missing continuation",question_unreadable:"Question image unclear",subject_fact:"Subject fact or solution unverified",choice_selection:"Internal choice unresolved",verification_incomplete:"Automatic check incomplete"};
+  function reportIssue(question) {
+    if(question.aiMarks!=null&&!question.reviewPending)return "";
+    const label=verificationLabels[question.verificationIssue]||"Verification pending";
+    return '<p><strong>'+esc(label)+'</strong>'+(question.neededEvidence?'<br>'+esc(reviewText(question.neededEvidence)):'')+'</p>';
+  }
+  function reportMarkup(submission, r, interactive=true) {
     const c = submission.context;
     const counted=(r.questions || []).filter(q=>q.counted),
       maximum=rows=>Math.round(rows.reduce((sum,q)=>sum+q.maxMarks,0)*100)/100,
@@ -1119,13 +1150,14 @@
           (r.printedPaperTotal == null && r.printedDescriptiveTotal != null ? " Printed written-assessment maximum: " + esc(r.printedDescriptiveTotal) + "." : "") + "</p>"
           : noVerifiedMarks(r) ? "<p>All counted answers remain unscored. This is not a zero score.</p>" : r.provisional ? "<p>Unscored answers or pending examiner checks remain. This is a provisional subtotal.</p>" : "") + "</div>",
       r.coverageIncomplete ? '<h3>Question-paper discrepancies — verification required</h3>' + list(r.paperIssues) : "",
+      r.reviewStrategy==="affected_questions"?'<p>Pending and linked questions were rechecked. Other confirmed marks were retained.</p>':"",
       "<p>" + esc(noVerifiedMarks(r) ? "All identified counted questions remain unscored. Verify the question-paper and answer evidence before finalising marks." : aiNarrative(r.summary)) + "</p><h3>Question-wise assessment</h3>",
       '<table><colgroup><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:70%"></colgroup>',
       "<thead><tr><th>Q.</th><th>Max.</th><th>Marks</th><th>Explanation and evidence</th></tr></thead><tbody>",
       (!r.questions.length ? '<tr><td colspan="4">No reliably identifiable questions. No assessment marks assigned.</td></tr>' : "") + r.questions.map((q) => "<tr><td>" + esc(q.number) + (q.counted ? "" : " (not counted)") +
         "</td><td>" + esc(q.maxMarks) + "</td><td>" + esc(q.aiMarks ?? "Unscored") + (q.reviewPending ? " (provisional)" : "") +
-        "</td><td>" + esc(reviewText(q.reason)) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") +
-        "<br><small>Page(s): " + esc(q.pages.join(", ") || "Not located") + "</small></td></tr>").join(""),
+        "</td><td>" + reportIssue(q) + esc(reviewText(q.reason)) + (q.evidence ? "<br><em>" + esc(q.evidence) + "</em>" : "") +
+        "<br><small>Page(s): " + esc(q.pages.join(", ") || "Not located") + "</small>" + (interactive && submission.id && q.pages.length ? '<br><button type="button" data-evidence-question="' + esc(q.number) + '">View answer</button>' : "") + "</td></tr>").join(""),
       "</tbody></table><h3>Student’s strengths</h3>", list(r.strengths),
       "<h3>Areas for improvement</h3>", list(r.improvements),
       "<h3>Question-paper review</h3>", list(r.paperReview),
@@ -1135,9 +1167,38 @@
     ].join("");
   }
   function showReport(submission, r) {
-    S.currentReport = submission;
+    S.currentReport = {...submission,report:r};
     $("reportContent").innerHTML = reportMarkup(submission, r);
     $("reportDialog").showModal();
+  }
+  async function showAnswerEvidence(event) {
+    const button=event.target.closest("[data-evidence-question]");
+    if(!button)return;
+    const source=S.currentReport, question=source?.report?.questions?.find(q=>q.number===button.dataset.evidenceQuestion);
+    if(!source?.id||!Number.isInteger(source.revision)||!question?.pages.length)return;
+    const generation=++S.evidenceRequest;
+    for(const url of S.evidenceUrls)URL.revokeObjectURL(url);
+    S.evidenceUrls=[];
+    $("scriptImages").replaceChildren();
+    $("scriptTitle").textContent="Q"+question.number+" · "+source.context.studentName+" · Answer version "+source.revision;
+    $("scriptDialog").showModal();
+    button.disabled=true;
+    try{
+      for(const page of [...new Set(question.pages)]){
+        const blob=await request("/submissions/"+source.id+"/versions/"+source.revision+"/pages/"+(page-1),{binary:true});
+        if(generation!==S.evidenceRequest||!$("scriptDialog").open)return;
+        const url=URL.createObjectURL(blob);S.evidenceUrls.push(url);
+        const figure=document.createElement("figure"),label=document.createElement("figcaption"),image=document.createElement("img");
+        figure.style.margin="0";
+        label.textContent="Page "+page+(question.matchBasis?" · "+question.matchBasis:"");
+        image.src=url;image.alt="Original answer page "+page+" for question "+question.number;
+        figure.append(label,image);$("scriptImages").append(figure);
+      }
+    }catch(error){
+      if(generation===S.evidenceRequest){
+        const message=document.createElement("p");message.className="notice error";message.textContent=reviewText(error.message);$("scriptImages").append(message);
+      }
+    }finally{button.disabled=false;}
   }
   function combinedReport() {
     const rows = S.submissions.filter((r) => r.status === "completed" && r.report && !r.paperOutdated &&
@@ -1151,7 +1212,7 @@
     $("reportContent").innerHTML = "<h2>St. Patrick’s School</h2><h3>Combined Descriptive Review · " + esc(ctx().year) +
       "</h3><p>" + rows.length + " student review report(s). This compilation includes the currently filtered submissions.</p>" +
       "<table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>Review marks</th></tr></thead><tbody>" + summary +
-      "</tbody></table>" + rows.map((r) => '<section style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report) + "</section>").join("");
+      "</tbody></table>" + rows.map((r) => '<section style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report, false) + "</section>").join("");
     S.currentReport = { context: { examName: "Combined_Review", className: ctx().year, sectionName: "", subject: "", roll: "" } };
     $("reportDialog").showModal();
   }
@@ -1165,6 +1226,7 @@
     const printable = $("reportContent").cloneNode(true);
     printable.removeAttribute("id");
     printable.classList.add("pdf-export");
+    printable.querySelectorAll("[data-evidence-question]").forEach(button=>button.remove());
     host.append(printable);
     document.body.append(host);
     try {
@@ -1337,6 +1399,12 @@
     $("allClasses").onchange = run(loadQueue);
     $("queue").onclick = run(queueAction);
     $("downloadPdfBtn").onclick = run(downloadPdf);
+    $("reportContent").onclick = showAnswerEvidence;
+    $("scriptDialog").addEventListener("close",()=>{
+      S.evidenceRequest++;
+      for(const url of S.evidenceUrls)URL.revokeObjectURL(url);
+      S.evidenceUrls=[];
+    });
     $("combinedBtn").onclick = run(combinedReport);
     $("startReviewBtn").onclick = run(startReview);
     $("changeSetSelect").onchange = () => { $("saveChangeSetBtn").disabled = !$("changeSetSelect").value; };

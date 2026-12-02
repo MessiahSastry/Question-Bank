@@ -234,6 +234,8 @@ module.exports = function createReviewRouter({
     return { paperOutdated, displayStatus };
   }
   function resetForPaper(script, paper) {
+    delete script.recheckFromRevision;
+    delete script.requiredMethodology;
     script.status = paper ? "queued" : "pending";
     if (paper) {
       script.paperId = paper.id;
@@ -250,6 +252,11 @@ module.exports = function createReviewRouter({
     delete script.leaseUntil;
     delete script.failure;
     return script;
+  }
+  function baselineMatches(source,current,paper,model) {
+    return ["script","script_history"].includes(source?.kind) && Array.isArray(source.report?.questions) && source.report.rubricVersion==="visual-teacher-v9" && !source.report.coverageIncomplete &&
+      source.ownerUid===current.ownerUid && source.model===model && source.paperId===paper?.id && source.paperRevision===paper?.revision &&
+      Array.isArray(source.pages)&&source.pages.length===current.pages.length&&source.pages.every((page,i)=>page.path===current.pages[i].path&&page.type===current.pages[i].type);
   }
   async function saveFile(file, type) {
     const path = "descriptive-review/v1/" + crypto.randomUUID();
@@ -400,6 +407,7 @@ module.exports = function createReviewRouter({
           C.fail("Review computer pairing has expired.", 401);
         Object.assign(old, catalog, {
           modelSelectionSupported: true, modelsUpdatedAt: Date.now(),
+          reviewMethodology: catalog.reviewMethodology || null,
         });
         return old;
       });
@@ -419,17 +427,20 @@ module.exports = function createReviewRouter({
           (r) =>
             r?.kind === "script" &&
             (!r.requestedModel || worker.modelSelectionSupported) &&
+            (!r.requiredMethodology || worker.reviewMethodology===r.requiredMethodology) &&
             (r.status === "queued" ||
               (r.status === "reviewing" && r.leaseUntil < Date.now())),
         )
         .sort((a, b) => a.updatedAt - b.updatedAt);
       for (const row of rows) {
-        let paper = null;
+        let paper = null, recheckBaseline=null;
         const result = await transaction(row.id, async (old, tx) => {
           paper = null;
+          recheckBaseline=null;
           if (
             !old ||
             (old.requestedModel && !worker.modelSelectionSupported) ||
+            (old.requiredMethodology && worker.reviewMethodology!==old.requiredMethodology) ||
             !["queued", "reviewing"].includes(old.status) ||
             (old.status === "reviewing" && old.leaseUntil > Date.now())
           )
@@ -446,6 +457,17 @@ module.exports = function createReviewRouter({
           const latest = await reviewPaperFor(old, tx);
           if (!matchesPaper(old, latest)) resetForPaper(old, latest);
           if (!latest) return old;
+          if(old.recheckFromRevision){
+            const source=decode(await tx.get(records.doc(old.id+"_v"+old.recheckFromRevision)));
+            if(baselineMatches(source,old,latest,old.requestedModel))recheckBaseline={report:source.report,model:source.model,paperId:source.paperId,paperRevision:source.paperRevision,pages:source.pages};
+            else {
+              old.status="failed";
+              old.failure="The previous report no longer matches this paper, model or answer images. Start a full review instead.";
+              old.updatedAt=Date.now();
+              delete old.claim;delete old.leaseUntil;
+              return old;
+            }
+          }
           if ((old.attempts || 0) >= 3) {
             old.status = "failed";
             old.failure =
@@ -465,6 +487,7 @@ module.exports = function createReviewRouter({
         if (result?.status === "reviewing") {
           job = {
             ...result,
+            ...(recheckBaseline?{recheckBaseline}:{}),
             paper: {
               id: paper.id,
               revision: paper.revision,
@@ -477,6 +500,7 @@ module.exports = function createReviewRouter({
               visualRubricV6: paper.visualRubricV6 || null,
               visualRubricV7: paper.visualRubricV7 || null,
               visualRubricV8: paper.visualRubricV8 || null,
+              visualRubricV9: paper.visualRubricV9 || null,
             },
           };
           break;
@@ -527,8 +551,8 @@ module.exports = function createReviewRouter({
       const worker = await workerAuth(req),
         r = await claimed(req, worker);
       const version = req.body.rubricVersion;
-      if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version)) C.fail("Unsupported marking methodology.", 409);
-      const rubric = C.validateRubric(req.body.rubric,{allowIncomplete:["visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version),requireInventory:["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version)});
+      if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8","visual-teacher-v9"].includes(version)) C.fail("Unsupported marking methodology.", 409);
+      const rubric = C.validateRubric(req.body.rubric,{allowIncomplete:["visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8","visual-teacher-v9"].includes(version),requireInventory:["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8","visual-teacher-v9"].includes(version)});
       if (version) rubric.paperReview = Array.isArray(req.body.rubric.paperReview) ? req.body.rubric.paperReview.filter(x=>typeof x==="string").slice(0,30).map(x=>x.slice(0,3000)) : [];
       let actual;
       await transaction(r.paperId, async (old, tx) => {
@@ -536,8 +560,8 @@ module.exports = function createReviewRouter({
         if (!old || old.revision !== r.paperRevision || !matchesPaper(r, latest))
           C.fail("Question paper changed.", 409);
         if (version) {
-          const slot = version === "visual-teacher-v8" ? "visualRubricV8" : version === "visual-teacher-v7" ? "visualRubricV7" : version === "visual-teacher-v6" ? "visualRubricV6" : version === "visual-teacher-v5" ? "visualRubricV5" : version === "visual-teacher-v4" ? "visualRubricV4" : version === "visual-teacher-v3" ? "visualRubricV3" : "visualRubric";
-          actual = old[slot]?.version === version && (!["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version) || (!old[slot].rubric.coverageIncomplete && !old[slot].rubric.questions.some(q=>q.requiresManual))) ? old[slot].rubric : rubric;
+          const slot = version === "visual-teacher-v9" ? "visualRubricV9" : version === "visual-teacher-v8" ? "visualRubricV8" : version === "visual-teacher-v7" ? "visualRubricV7" : version === "visual-teacher-v6" ? "visualRubricV6" : version === "visual-teacher-v5" ? "visualRubricV5" : version === "visual-teacher-v4" ? "visualRubricV4" : version === "visual-teacher-v3" ? "visualRubricV3" : "visualRubric";
+          actual = old[slot]?.version === version && (!["visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8","visual-teacher-v9"].includes(version) || (!old[slot].rubric.coverageIncomplete && !old[slot].rubric.questions.some(q=>q.requiresManual))) ? old[slot].rubric : rubric;
           old[slot] = {version,rubric:actual};
         } else {
           actual = old.rubric || rubric;
@@ -569,14 +593,30 @@ module.exports = function createReviewRouter({
           return resetForPaper(old, latest);
         }
         const version = req.body.report?.rubricVersion;
-        if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8"].includes(version)) C.fail("Unsupported marking methodology.", 409);
-        const cached = version === "visual-teacher-v8" ? latest.visualRubricV8 : version === "visual-teacher-v7" ? latest.visualRubricV7 : version === "visual-teacher-v6" ? latest.visualRubricV6 : version === "visual-teacher-v5" ? latest.visualRubricV5 : version === "visual-teacher-v4" ? latest.visualRubricV4 : version === "visual-teacher-v3" ? latest.visualRubricV3 : latest.visualRubric;
+        if (version !== undefined && !["visual-teacher-v2","visual-teacher-v3","visual-teacher-v4","visual-teacher-v5","visual-teacher-v6","visual-teacher-v7","visual-teacher-v8","visual-teacher-v9"].includes(version)) C.fail("Unsupported marking methodology.", 409);
+        const cached = version === "visual-teacher-v9" ? latest.visualRubricV9 : version === "visual-teacher-v8" ? latest.visualRubricV8 : version === "visual-teacher-v7" ? latest.visualRubricV7 : version === "visual-teacher-v6" ? latest.visualRubricV6 : version === "visual-teacher-v5" ? latest.visualRubricV5 : version === "visual-teacher-v4" ? latest.visualRubricV4 : version === "visual-teacher-v3" ? latest.visualRubricV3 : latest.visualRubric;
         const criteria = version ? (cached?.version === version ? cached.rubric : null) : latest.rubric;
         if (!criteria) C.fail("Marking criteria are missing.", 409);
         const model = C.text(req.body.model, 120);
         if (old.requestedModel && old.requestedModel !== model)
           C.fail("The selected review model was not used. Update the review computer and try again.", 409);
-        old.report = C.validateReport(req.body.report, criteria, old.pages.length);
+        const assessed=C.validateReport(req.body.report, criteria, old.pages.length);
+        if(old.recheckFromRevision){
+          const source=decode(await tx.get(records.doc(old.id+"_v"+old.recheckFromRevision)));
+          if(!baselineMatches(source,old,latest,model)||version!=="visual-teacher-v9"||assessed.reviewStrategy!=="affected_questions")
+            C.fail("The previous report cannot be reused. Start a full review instead.",409);
+          const reviewed=new Set(assessed.reviewedQuestions || []), pendingRows=source.report.questions.filter(q=>q.counted&&(q.aiMarks===null||q.reviewPending));
+          const groups=new Set(pendingRows.map(q=>criteria.questions.find(row=>row.number===q.number)?.choiceGroup).filter(Boolean));
+          const required=criteria.questions.filter(q=>pendingRows.some(row=>row.number===q.number)||groups.has(q.choiceGroup));
+          if(required.some(q=>!reviewed.has(q.number)))C.fail("The pending-question check omitted a required question or choice.",409);
+          for(const row of assessed.questions){
+            if(reviewed.has(row.number))continue;
+            const before=source.report.questions.find(q=>q.number===row.number);
+            if(!before||before.aiMarks!==row.aiMarks||before.counted!==row.counted||!!before.reviewPending!==!!row.reviewPending||JSON.stringify(before.pages)!==JSON.stringify(row.pages))
+              C.fail("A confirmed answer changed outside the requested recheck. Start a full review instead.",409);
+          }
+        }
+        old.report = assessed;
         if (version) old.report.rubricVersion = version;
         old.model = model;
         old.reviewedAt = Date.now();
@@ -972,6 +1012,17 @@ module.exports = function createReviewRouter({
       sendFile(res, await bytes(r.pages[n]), r.pages[n].type);
     }),
   );
+  router.get(
+    "/submissions/:id/versions/:revision/pages/:page",
+    asyncRoute(async(req,res)=>{
+      const current=await getScript(req), revision=Number(req.params.revision), page=Number(req.params.page);
+      if(!Number.isInteger(revision)||revision<1||!Number.isInteger(page)||page<0)C.fail("Invalid answer-page reference.",400);
+      const source=revision===current.revision?current:await read(current.id+"_v"+revision);
+      if(!source||(source!==current&&source.kind!=="script_history")||source.revision!==revision||!C.canRead(req.user,source)||!source.pages?.[page])
+        C.fail("The original answer page for this report version is unavailable.",404);
+      sendFile(res,await bytes(source.pages[page]),source.pages[page].type);
+    }),
+  );
   router.post(
     "/submissions/:id/pages",
     C.withRawBodyUpload(pageUpload.array("pages", 30)),
@@ -1000,7 +1051,7 @@ module.exports = function createReviewRouter({
           checkCurrent(current);
           const history={...current,id:current.id+"_v"+current.revision,kind:"script_history",archivedReason:"pages_added"};
           const next={...current,pages:[...current.pages,...added],revision:current.revision+1,status:"pending",attempts:0,note:"",updatedAt:Date.now()};
-          for(const key of ["report","reviewedAt","model","claim","workerId","leaseUntil","failure","requestedModel","requestedWorkerId","reviewRequestedBy","reviewRequestedByUid","allowArchivedPaper"])
+          for(const key of ["report","reviewedAt","model","claim","workerId","leaseUntil","failure","requestedModel","requestedWorkerId","reviewRequestedBy","reviewRequestedByUid","allowArchivedPaper","recheckFromRevision","requiredMethodology"])
             delete next[key];
           tx.set(records.doc(history.id),encode(history));
           return next;
@@ -1084,8 +1135,10 @@ module.exports = function createReviewRouter({
     asyncRoute(async (req, res) => {
       const r = await getScript(req),
         again = req.body.again === true,
+        pendingOnly = req.body.pendingOnly === true,
         allowArchived = r.allowArchivedPaper === true || (again && req.body.useArchivedPaper === true),
         paper = await paperFor(r.context, undefined, allowArchived);
+      if(pendingOnly&&!again)C.fail("Pending-question checks require a completed report.",409);
       if (again && req.body.useArchivedPaper === true && !C.isInCharge(req.user))
         C.fail("Only the Academic In-charge can approve review with an archived question paper.", 403);
       if (!paper) C.fail("Upload or select the correct active question paper set first, or ask the Academic In-charge to approve the archived paper.", 409);
@@ -1101,11 +1154,12 @@ module.exports = function createReviewRouter({
         C.fail("Review settings are managed by the Academic In-charge. Refresh this page and try again.", 403);
       const settings = await read(SETTINGS_ID);
       const selectedWorker = workers.find((w) =>
+        (!pendingOnly || w.reviewMethodology==="visual-teacher-v9") &&
         w.modelSelectionSupported && (settings?.model || w.defaultModel) &&
         w.models?.some((m) => m.id === (settings?.model || w.defaultModel)),
       );
       if (!selectedWorker)
-        C.fail("The configured review settings are unavailable. Contact the Academic In-charge.", 503);
+        C.fail(pendingOnly?"Update the review computer before rechecking only pending questions.":"The configured review settings are unavailable. Contact the Academic In-charge.", 503);
       const requestedModel = settings?.model || selectedWorker.defaultModel;
       await transaction(r.id, async (old, tx) => {
         if (old && !C.canRead(req.user, old))
@@ -1121,6 +1175,7 @@ module.exports = function createReviewRouter({
           const latestSettings = decode(await tx.get(records.doc(SETTINGS_ID)));
           const available = decode(await tx.get(records.doc(selectedWorker.id)));
           if (!available || available.revoked || available.ready === false ||
+              (pendingOnly&&available.reviewMethodology!=="visual-teacher-v9") ||
               available.expiresAt < Date.now() || available.lastSeen < Date.now() - 45000 ||
               (latestSettings?.model || available.defaultModel) !== requestedModel ||
               !available.models?.some((m) => m.id === requestedModel))
@@ -1139,6 +1194,11 @@ module.exports = function createReviewRouter({
               "Only a completed report can be reviewed again. Refresh first.",
               409,
             );
+          if(pendingOnly){
+            if(!baselineMatches(old,old,latest,requestedModel))C.fail("The question paper or marking settings changed. Use Review and Analyse Again for a full review.",409);
+            if(!old.report.questions.some(q=>q.counted&&(q.aiMarks===null||q.reviewPending)))C.fail("This report has no pending questions.",409);
+          }
+          const sourceRevision=old.revision;
           const history = {
             ...old,
             id: old.id + "_v" + old.revision,
@@ -1147,6 +1207,8 @@ module.exports = function createReviewRouter({
           };
           tx.set(records.doc(history.id), encode(history));
           old.revision += 1;
+          if(pendingOnly){old.recheckFromRevision=sourceRevision;old.requiredMethodology="visual-teacher-v9";}
+          else {delete old.recheckFromRevision;delete old.requiredMethodology;}
           delete old.report;
           delete old.reviewedAt;
           delete old.model;
@@ -1154,6 +1216,7 @@ module.exports = function createReviewRouter({
           delete old.workerId;
           delete old.leaseUntil;
         }
+        if(!pendingOnly&&!again){delete old.recheckFromRevision;delete old.requiredMethodology;}
         old.status = "queued";
         if (latest.archivedAt) old.allowArchivedPaper = true;
         else delete old.allowArchivedPaper;
