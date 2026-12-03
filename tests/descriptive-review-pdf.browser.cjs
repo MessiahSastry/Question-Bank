@@ -72,6 +72,11 @@ const record = { id: "layout-example", revision: 1, paperRevision: 1, reviewedAt
       const { result, images, edges } = await page.evaluate(() => ({ result: window.exportResult, images: window.pageImages, edges: window.pageEdges }));
       assert(edges.every(count => count === 0), "No rendered text pixels may touch either edge of a PDF page slice");
       assert(result.pages.length >= 3);
+      assert.equal(result.footers.length, combined ? 2 : 1);
+      assert.equal(result.footers.at(-1).page, result.pages.length - 1);
+      const last = result.pages.at(-1);
+      assert(result.ink.some(line => line.start >= last.start && line.end <= last.end), "Metadata must not create a body-empty final page");
+      assert.equal(await page.locator("#reportContent .review-metadata").count(), combined ? 2 : 1, "The on-screen metadata is retained");
       assert.equal(result.pages[0].start, 0);
       assert.equal(result.pages.at(-1).end, result.height);
       assert.equal(images.length, result.pages.length);

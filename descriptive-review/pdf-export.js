@@ -125,13 +125,28 @@
     }
     const forced = [...root.querySelectorAll("[data-pdf-new-page]")]
       .map(element => element.getBoundingClientRect().top - origin.top);
-    return { width: origin.width, ink, keep, links, forced };
+    const footerAnchors = [...root.querySelectorAll("[data-pdf-report-end]")]
+      .map(element => ({ index: Number(element.getAttribute("data-pdf-report-end")), y: element.getBoundingClientRect().top - origin.top }));
+    return { width: origin.width, ink, keep, links, forced, footerAnchors };
   }
 
   async function download(element, filename) {
     const win = element.ownerDocument.defaultView;
     if (!win.html2pdf || !win.jspdf?.jsPDF)
       throw Error("The PDF libraries could not load. Please check your connection and retry.");
+    // Metadata belongs in the reserved bottom margin, not on a new body page.
+    // This is the disposable export copy; the open review remains unchanged.
+    const footers = [...element.querySelectorAll(".review-metadata")].map((footer, index) => {
+      const lines = [""];
+      for (const child of (footer.querySelector("small") || footer).childNodes) {
+        if (child.nodeName === "BR") lines.push("");
+        else lines[lines.length - 1] += child.textContent;
+      }
+      const marker = element.ownerDocument.createElement("div");
+      marker.setAttribute("data-pdf-report-end", String(index));
+      footer.replaceWith(marker);
+      return lines.map(line => line.trim()).filter(Boolean);
+    });
     const renderScale = 2;
     const worker = win.html2pdf().set({
       margin: [12, 10, 12, 10],
@@ -173,6 +188,10 @@
         return findRasterCut(source.getImageData(0, origin, canvas.width, bottom - origin), origin, position, minimum);
       };
       const pages = planPages(canvas.height, capacity, protectedRanges, geometry.forced.map(n => n * scale), rasterSnap);
+      const footerPages = geometry.footerAnchors.map(anchor => ({
+        page: Math.max(0, pages.findIndex(page => Math.min(canvas.height, Math.round(anchor.y * scale)) <= page.end)),
+        lines: footers[anchor.index] || [],
+      }));
       const slice = element.ownerDocument.createElement("canvas");
       slice.width = canvas.width;
       for (let i = 0; i < pages.length; i++) {
@@ -192,9 +211,17 @@
             12 + (visibleTop - page.start) * mmPerPixel, link.width * scale * mmPerPixel,
             (visibleBottom - visibleTop) * mmPerPixel, { url: link.url });
         }
+        for (const footer of footerPages.filter(footer => footer.page === i)) {
+          pdf.setFont("helvetica", "normal");
+          pdf.setFontSize(8);
+          pdf.setTextColor(83, 101, 119);
+          const lines = footer.lines.flatMap(line => pdf.splitTextToSize(line, width));
+          if (lines.length > 3) throw Error("The review metadata could not fit safely in the page footer.");
+          pdf.text(lines, 10, pdf.internal.pageSize.getHeight() - 8, { lineHeightFactor: 1.1 });
+        }
       }
       await pdf.save(filename, { returnPromise: true });
-      return { pages, ink, protectedRanges, capacity, width: canvas.width, height: canvas.height };
+      return { pages, ink, protectedRanges, footers: footerPages, capacity, width: canvas.width, height: canvas.height };
     } finally {
       worker.prop?.overlay?.remove();
     }

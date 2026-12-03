@@ -1204,7 +1204,7 @@
       "<h3>Student’s strengths</h3>", list(r.strengths),
       "<h3>Areas for improvement</h3>", list(r.improvements),
       "<h3>Question-paper review</h3>", list(r.paperReview),
-      "<p><small>Question-paper version " + esc(submission.paperRevision) +
+      '<p class="review-metadata"><small>Question-paper version ' + esc(submission.paperRevision) +
         " · Answer-script version " + esc(submission.revision) + " · Reviewed " + esc(date(submission.reviewedAt)) +
         "<br>Criteria: uploaded question paper. Review only; official school marks are unchanged.</small></p>",
     ].join("");
