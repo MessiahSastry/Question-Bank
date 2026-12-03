@@ -163,13 +163,10 @@ require("node:test")(
           };
         },
       };
-      w.html2pdf = () => ({
-        set(options) {
-          assert(options.filename.endsWith(".pdf"));
-          pdfFilename = options.filename;
-          return this;
-        },
-        from(el) {
+      w.CampusReviewPdf = {
+        async download(el, filename) {
+          assert(filename.endsWith(".pdf"));
+          pdfFilename = filename;
           assert(el.textContent.includes("Review total: 3 / 4"));
           assert(el.textContent.includes("తెలుగు"));
           assert(!/\bAI\b|ChatGPT|test-model/.test(el.textContent));
@@ -184,12 +181,9 @@ require("node:test")(
           assert(el.textContent.includes("A complete answer"));
           assert(el.textContent.includes("Remember"));
           assert.equal(el.querySelectorAll("[data-evidence-question]").length,0,"Interactive source-image buttons are excluded from PDF exports");
-          return this;
-        },
-        async save() {
           pdfSaved = true;
         },
-      });
+      };
       w.fetch = async (url, options = {}) => {
         const u = new URL(url),
           p = u.pathname.split("/descriptive-reviews")[1];
