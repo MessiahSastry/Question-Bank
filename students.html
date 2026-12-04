@@ -2538,7 +2538,7 @@ document.getElementById('disciplineRegisterBtn').onclick = function () {
 };
 
 document.getElementById('spokenEnglishBtn').onclick = function () {
-  window.location.href = "spoken-english-register.html?v=1";
+  window.location.href = "spoken-english-register.html?v=2";
 };
 
 document.getElementById('viewDisciplineBtn').onclick = function () {
@@ -2707,6 +2707,15 @@ function gradeFromPercent(pct, scale) {
     if (pct >= Number(row.min) && pct <= Number(row.max)) return row.grade;
   }
   return 'Ungraded';
+}
+
+// Resolve against the effective exam subjects, including legacy configurations.
+function resolveSpokenEnglishSource(subjects) {
+  const list = Array.isArray(subjects) ? subjects : [];
+  const key = subject => String(subject?.name || '')
+    .normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+  return list.find(subject => key(subject) === 'english 1') ||
+    list.find(subject => key(subject) === 'english') || null;
 }
 
 // ===== EFFECTIVE EXAMS (group defaults + class overrides) =====
@@ -3252,8 +3261,7 @@ if (subtopicsMode === 'custom' && wrap) {
       payload.computeRule =
         'spoken_english_v1';
 
-      payload.sourceSubject =
-        'English 1';
+      // Resolve the source after collecting all exam subjects.
 
       payload.fromDate =
         fromDate;
@@ -3304,6 +3312,14 @@ if (subtopicsMode === 'custom' && wrap) {
        if (!name || !subjects.length) {
   alert("Please enter exam name and at least one subject!");
   return;
+}
+for (const spoken of subjects.filter(s => s.computed === true && s.computeRule === 'spoken_english_v1')) {
+  const source = resolveSpokenEnglishSource(subjects);
+  if (!source) {
+    alert('Spoken English requires English or English 1 in the same exam.');
+    return;
+  }
+  spoken.sourceSubject = source.name;
 }
 if (!subjects.some(s => !s.excludeFromTotal)) {
   alert("At least one subject must be included in total.");
@@ -3813,8 +3829,8 @@ if (addSubtopicBtn) {
     </div>
 
     <div style="font-size:0.9em;color:#666;margin-bottom:9px;">
-      Source Subject: <strong>English 1</strong><br>
-      Final Mark = Spoken English Max − (English 1 marks lost + coins received)
+      Source Subject: <strong>Automatic (English 1 if available, otherwise English)</strong><br>
+      Final Mark = Spoken English Max − (source English marks lost + coins received)
     </div>
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -4423,8 +4439,7 @@ if (subtopicsMode === 'custom' && wrap) {
       payload.computeRule =
         'spoken_english_v1';
 
-      payload.sourceSubject =
-        'English 1';
+      // Resolve the source after collecting all exam subjects.
 
       payload.fromDate =
         fromDate;
@@ -4476,6 +4491,14 @@ if (subtopicsMode === 'custom' && wrap) {
         if (!name || !subjects.length) {
   alert("Please enter exam name and at least one subject!");
   return;
+}
+for (const spoken of subjects.filter(s => s.computed === true && s.computeRule === 'spoken_english_v1')) {
+  const source = resolveSpokenEnglishSource(subjects);
+  if (!source) {
+    alert('Spoken English requires English or English 1 in the same exam.');
+    return;
+  }
+  spoken.sourceSubject = source.name;
 }
 if (!subjects.some(s => !s.excludeFromTotal)) {
   alert("At least one subject must be included in total.");
@@ -5020,8 +5043,8 @@ fetchEffectiveExams(currentClassId, currentClassName, { forceRefresh: true }).th
     </div>
 
     <div style="font-size:0.9em;color:#666;margin-bottom:9px;">
-      Source Subject: <strong>English 1</strong><br>
-      Final Mark = Spoken English Max − (English 1 marks lost + coins received)
+      Source Subject: <strong>Automatic (English 1 if available, otherwise English)</strong><br>
+      Final Mark = Spoken English Max − (source English marks lost + coins received)
     </div>
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -5589,13 +5612,10 @@ const isSpokenEnglishComputed =
   );
 
 
-const spokenEnglishSourceSubject =
-  (
-    subj &&
-    subj.sourceSubject
-  )
-    ? String(subj.sourceSubject)
-    : 'English 1';
+const spokenEnglishSourceDef = isSpokenEnglishComputed
+  ? resolveSpokenEnglishSource(exam.subjects)
+  : null;
+const spokenEnglishSourceSubject = spokenEnglishSourceDef?.name || '';
 
 
 // honor subject-level subtopics mode
@@ -5682,7 +5702,7 @@ function _computeInternalFromArray(sourceItems, internalMax) {
 
                   // ------------------------------------------
                   // SPOKEN ENGLISH SOURCE MARK
-                  // Reads English 1 TOTAL from this same exam.
+                  // Reads the resolved English or English 1 total from this same exam.
                   // Other subjects never enter this block.
                   // ------------------------------------------
                   if (isSpokenEnglishComputed) {
@@ -5763,7 +5783,7 @@ function _computeInternalFromArray(sourceItems, internalMax) {
   // Final =
   // Spoken English Max
   // -
-  // [(English 1 Max - English 1 Obtained) + Coins]
+  // [(Source English Max - Source English Obtained) + Coins]
   //
   // Minimum final mark = 0
   // ==========================================================
@@ -5925,7 +5945,7 @@ function _computeInternalFromArray(sourceItems, internalMax) {
             ];
 
 
-          // English 1 must already have a numeric total.
+          // The resolved English subject must already have a numeric total.
           // If not entered, Spoken English stays blank.
           if (
             !Number.isFinite(
@@ -6830,7 +6850,7 @@ if (subjectName) {
                 
 batch.commit().then(async () => {
   // Automatically recalculate and save Spoken English
-  // whenever English 1 marks are saved.
+  // whenever the resolved English subject marks are saved.
 
   const spoken = (exam.subjects || []).find(s =>
     _normKey(s?.name) === 'spoken english' &&
@@ -6838,9 +6858,7 @@ batch.commit().then(async () => {
     s.computeRule === 'spoken_english_v1'
   );
 
-  const source = spoken && (exam.subjects || []).find(s =>
-    _normKey(s?.name) === _normKey(spoken.sourceSubject || 'English 1')
-  );
+  const source = spoken && resolveSpokenEnglishSource(exam.subjects);
 
   let syncError = null;
 
@@ -6955,7 +6973,7 @@ batch.commit().then(async () => {
   }
 
   alert(syncError
-    ? 'English 1 marks saved, but Spoken English could not update automatically: ' + syncError.message
+    ? 'English marks saved, but Spoken English could not update automatically: ' + syncError.message
     : 'Marks saved successfully!');
 
   closePopup();
