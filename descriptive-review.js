@@ -1046,7 +1046,7 @@
             r.context.studentName + " · Answer pages";
           $("scriptDialog").showModal();
           for (let i = 0; i < r.pages.length; i++) {
-            const blob = await request("/submissions/" + r.id + "/pages/" + i, {
+            const blob = await request("/submissions/" + r.id + "/pages/" + i + (canManageSubmission(r) ? "" : "?view=shared"), {
                 binary: true,
               }),
               url = URL.createObjectURL(blob);
@@ -1263,7 +1263,7 @@
     button.disabled=true;
     try{
       for(const page of [...new Set(question.pages)]){
-        const blob=await request("/submissions/"+source.id+"/versions/"+source.revision+"/pages/"+(page-1),{binary:true});
+        const blob=await request("/submissions/"+source.id+"/versions/"+source.revision+"/pages/"+(page-1)+(canManageSubmission(source)?"":"?view=shared"),{binary:true});
         if(generation!==S.evidenceRequest||!$("scriptDialog").open)return;
         const url=URL.createObjectURL(blob);S.evidenceUrls.push(url);
         const figure=document.createElement("figure"),label=document.createElement("figcaption"),image=document.createElement("img");
