@@ -6,6 +6,8 @@ const script = fs.readFileSync(path.join(repo, "descriptive-review.js"), "utf8")
 const html = fs.readFileSync(path.join(repo, "descriptive-review.html"), "utf8");
 const css = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map(m => m[1]).join("\n");
 const formatting = script.slice(script.indexOf("  function aiNarrative("), script.indexOf("  function showReport("));
+const permission = script.match(/  const canManageSubmission =[^\n]+;/)?.[0];
+assert(permission, "The report permission guard must be included in the browser fixture");
 const downloading = script.slice(script.indexOf("  function individualReviewFilename("), script.indexOf("  async function start()"));
 const context = { year: "2026-27", className: "10th Class", sectionName: "A Section", examName: "Summative Assessment 1", subject: "Physical Science", paperSet: "1", studentName: "Sample Student", roll: "1" };
 const short = { number: "1", maxMarks: 1, aiMarks: 1, counted: true, pages: [1], topic: "Acidic, basic and neutral salt solutions", creditSummary: "You correctly chose Group B.", reason: "Correct answer.", evidence: "Group B" };
@@ -26,7 +28,7 @@ const record = { id: "layout-example", revision: 1, paperRevision: 1, reviewedAt
     await page.addScriptTag({ path: path.join(repo, "vendor/jspdf.umd.min.js") });
     await page.addScriptTag({ path: path.join(repo, "descriptive-review/pdf-export.js") });
     await page.evaluate(data => {
-      window.S = { currentReport: data };
+      window.S = { currentReport: data, inCharge: false };
       window.$ = id => document.getElementById(id);
       window.esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       window.reviewText = value => String(value ?? "");
@@ -53,7 +55,7 @@ const record = { id: "layout-example", revision: 1, paperRevision: 1, reviewedAt
         return value;
       };
     }, record);
-    await page.addScriptTag({ content: formatting + downloading + ';document.getElementById("reportContent").innerHTML=reportMarkup(S.currentReport,S.currentReport.report);window.runExport=downloadPdf;' });
+    await page.addScriptTag({ content: permission + "\n" + formatting + downloading + ';document.getElementById("reportContent").innerHTML=reportMarkup(S.currentReport,S.currentReport.report);window.runExport=downloadPdf;' });
     for (const combined of [false, true]) {
       if (combined) await page.evaluate(() => {
         const first = document.getElementById("reportContent").innerHTML;
