@@ -286,10 +286,10 @@ module.exports = function createReviewRouter({
   async function removeFiles(files) {
     await Promise.allSettled(files.map((f) => bucket.file(f.path).delete()));
   }
-  async function getScript(req) {
+  async function getScript(req, viewOnly = false) {
     const r = await read(C.id(req.params.id));
     if (!r || r.kind !== "script") C.fail("Submission not found.", 404);
-    if (!C.canRead(req.user, r))
+    if (!C.canRead(req.user, r) && !viewOnly)
       C.fail("You can only open your own submissions.", 403);
     return r;
   }
@@ -783,15 +783,20 @@ module.exports = function createReviewRouter({
   router.get(
     "/submissions",
     asyncRoute(async (req, res) => {
+      // Shared listing is opt-in and scoped to a selected school class/section.
+      const includeShared = req.query.includeShared === "true" &&
+        !!req.query.year && !!req.query.classId && !!req.query.sectionId;
       const s = await (
-        C.isInCharge(req.user)
+        C.isInCharge(req.user) || includeShared
           ? records.where("kind", "==", "script")
           : records.where("ownerUid", "==", req.user.uid)
       ).get();
       const rows = [], papers = new Map();
       for (const doc of s.docs) {
         const r = decode(doc);
-        if (!r || r.kind !== "script" || !C.canRead(req.user, r)) continue;
+        if (!r || r.kind !== "script") continue;
+        const canManage = C.canRead(req.user, r);
+        if (!canManage && !includeShared) continue;
         if (
           ["year", "classId", "sectionId", "examId", "subject"].some(
             (k) => req.query[k] && r.context[k] !== req.query[k],
@@ -802,11 +807,16 @@ module.exports = function createReviewRouter({
         if (!papers.has(paperKey)) papers.set(paperKey, paperFor(r.context));
         const state = await reportPaperState(r, await papers.get(paperKey));
         if (req.query.status && state.displayStatus !== req.query.status) continue;
-        rows.push({
-          ...r,
-          ...state,
-          claim: undefined,
-          workerId: undefined,
+        rows.push(canManage ? {
+          ...r, ...state, canManage: true,
+          claim: undefined, workerId: undefined,
+        } : {
+          id: r.id, context: r.context, status: r.status,
+          revision: r.revision, paperRevision: r.paperRevision,
+          submittedAt: r.submittedAt, reviewedAt: r.reviewedAt, updatedAt: r.updatedAt,
+          pages: (r.pages || []).map(() => ({})),
+          report: r.status === "completed" ? r.report || null : null,
+          ...state, canManage: false,
         });
       }
       res.json({ submissions: rows.sort((a, b) => b.updatedAt - a.updatedAt) });
@@ -1009,7 +1019,7 @@ module.exports = function createReviewRouter({
   router.get(
     "/submissions/:id/pages/:page",
     asyncRoute(async (req, res) => {
-      const r = await getScript(req),
+      const r = await getScript(req, true),
         n = Number(req.params.page);
       if (!Number.isInteger(n) || !r.pages[n]) C.fail("Page not found.", 404);
       sendFile(res, await bytes(r.pages[n]), r.pages[n].type);
@@ -1018,10 +1028,10 @@ module.exports = function createReviewRouter({
   router.get(
     "/submissions/:id/versions/:revision/pages/:page",
     asyncRoute(async(req,res)=>{
-      const current=await getScript(req), revision=Number(req.params.revision), page=Number(req.params.page);
+      const current=await getScript(req, true), revision=Number(req.params.revision), page=Number(req.params.page);
       if(!Number.isInteger(revision)||revision<1||!Number.isInteger(page)||page<0)C.fail("Invalid answer-page reference.",400);
       const source=revision===current.revision?current:await read(current.id+"_v"+revision);
-      if(!source||(source!==current&&source.kind!=="script_history")||source.revision!==revision||!C.canRead(req.user,source)||!source.pages?.[page])
+      if(!source||(source!==current&&source.kind!=="script_history")||source.revision!==revision||(source!==current&&!C.canRead(req.user,source))||!source.pages?.[page])
         C.fail("The original answer page for this report version is unavailable.",404);
       sendFile(res,await bytes(source.pages[page]),source.pages[page].type);
     }),
