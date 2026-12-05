@@ -22,6 +22,7 @@
     busy: false,
     request: 0,
     queueRequest: 0,
+    queueFilterReady: false,
     urls: [],
     evidenceUrls: [],
     evidenceRequest: 0,
@@ -433,7 +434,7 @@
     controls();
   }
   function selectStudentSet(preserve = false) {
-    const existing = S.submissions.find(r => identity(r.context) === identity(ctx()));
+    const existing = S.submissions.find(r => canManageSubmission(r) && identity(r.context) === identity(ctx()));
     const previous = preserve ? ctx().paperSet : "";
     const rows = S.papers.map(p => ({ id: setOf(p), name: setLabel(p) + " · " + p.name }));
     const lostSelection = S.pages.length && previous && !rows.some(p => p.id === previous);
@@ -878,7 +879,12 @@
     $("allClassesLabel").hidden = !S.inCharge;
     $("queueTitle").textContent = S.inCharge
       ? "Academic In-charge review queue"
-      : "My submissions";
+      : "Descriptive review submissions";
+    if (!S.queueFilterReady) {
+      $("queueSubject").value = S.inCharge ? "all" : "mine";
+      S.queueFilterReady = true;
+      dropdowns.get("queueSubject")?.sync();
+    }
     $("workerState").textContent = S.online
       ? "Connected"
       : "Review computer is not connected";
@@ -890,16 +896,36 @@
       c = ctx(),
       q = { year: c.year };
     if (!S.inCharge || !$("allClasses").checked)
-      for (const k of ["classId", "sectionId", "examId", "subject"])
+      for (const k of ["classId", "sectionId", "examId"])
         if (c[k]) q[k] = c[k];
+    if (!S.inCharge && c.classId && c.sectionId) q.includeShared = "true";
     const data = await request("/submissions?" + new URLSearchParams(q));
     if (generation !== S.queueRequest) return;
     S.submissions = data.submissions.map(r=>r.status==="completed" && r.report && !r.paperOutdated && (r.report.provisional||noVerifiedMarks(r.report)) ? {...r,displayStatus:"verification_required"} : r);
+    syncQueueSubjects();
     if (!S.pages.length && S.paperScope === scope(ctx()) && !S.paperLoading && ctx().studentId && !ctx().paperSet) selectStudentSet(true);
     renderQueue();
   }
+  const canManageSubmission = r => S.inCharge || r.canManage !== false;
+  function syncQueueSubjects() {
+    const select = $("queueSubject"), previous = select.value;
+    const names = new Set(S.submissions.map(r => r.context.subject));
+    for (const exam of S.exams) if (!ctx().examId || exam.id === ctx().examId)
+      for (const subject of exam.subjects || []) names.add(subject);
+    const choices = [...names].filter(Boolean).sort((a,b)=>a.localeCompare(b));
+    select.replaceChildren();
+    if (!S.inCharge) select.add(new Option("My Subjects", "mine"));
+    select.add(new Option("All Subjects", "all"));
+    for (const name of choices) select.add(new Option(name, "subject:" + name));
+    select.value = [...select.options].some(o=>o.value===previous) ? previous : S.inCharge ? "all" : "mine";
+    dropdowns.get("queueSubject")?.sync();
+  }
+  function subjectFilteredRows() {
+    const filter = $("queueSubject").value;
+    return S.submissions.filter(r => filter === "mine" ? canManageSubmission(r) : filter.startsWith("subject:") ? r.context.subject === filter.slice(8) : true);
+  }
   function renderQueue() {
-    const all = S.submissions;
+    const all = subjectFilteredRows();
     const count = (k) => all.filter((r) => r.displayStatus === k).length;
     $("stats").innerHTML =
       `<span class="stat">Submitted: ${all.length}</span><span class="stat">Pending: ${count("pending") + count("awaiting_paper") + count("paper_updated")}</span><span class="stat">In progress: ${count("queued") + count("reviewing")}</span><span class="stat">Verification required: ${count("verification_required")}</span><span class="stat">Completed: ${count("completed")}</span><span class="stat">Interrupted: ${count("failed")}</span>`;
@@ -908,12 +934,13 @@
     );
     renderRevisionFocus(rows);
     $("combinedBtn").disabled = !rows.some(
-      (r) => r.status === "completed" && r.report && !r.paperOutdated,
+      (r) => canManageSubmission(r) && r.status === "completed" && r.report && !r.paperOutdated,
     );
     $("queue").innerHTML = rows.length
       ? rows
           .map(
-            (r) =>
+            (r) => !canManageSubmission(r) ?
+              `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">Read-only access · ${r.pages.length} pages</p><div class="actions"><button class="primary" data-action="view-shared" data-id="${esc(r.id)}">View</button></div></article>` :
               `<article class="submission"><div class="submission-top"><div><h3>${esc(r.context.studentName)} <span class="muted">· Roll ${esc(r.context.roll || "—")}</span></h3><p class="muted">${esc(r.context.className)} · ${esc(r.context.sectionName)} · ${esc(r.context.examName)} · ${esc(r.context.subject)} · ${esc(setLabel(r.context))}</p></div><span class="badge ${esc(r.displayStatus)}">${esc(statusNames[r.displayStatus] || r.displayStatus)}</span></div><p class="muted">${r.pages.length} pages · Version ${r.revision} · ${esc(date(r.submittedAt))}${S.inCharge ? " · " + esc(r.submittedBy) : ""}</p>${reviewActivity(r)}${r.note ? "<p>" + esc(r.note) + "</p>" : ""}${r.failure ? '<p class="notice error">' + esc(reviewText(r.failure)) + "</p>" : ""}${r.paperArchived ? '<p class="muted">Question paper set archived. Previous report preserved. The Academic In-charge can preview, change the set or review again.</p>' : ""}${r.paperOutdated ? (r.paperArchived ? '<p class="notice error">This report uses an earlier version of the archived question paper.</p>' : '<p class="notice error">Question paper updated. Use Review and Analyse Again to assess this script with the latest paper.</p>') : ""}${r.report ? "<p><strong>Review marks: " + (noVerifiedMarks(r.report) ? "Assessment unavailable" : esc(r.report.aiTotal ?? "Provisional subtotal " + r.report.aiSubtotal) + " / " + esc(r.report.maxTotal) + (r.report.coverageIncomplete ? " (verified subset)" : "")) + "</strong></p>" : ""}<div class="actions"><button data-action="pages" data-id="${esc(r.id)}">View answer pages</button><button data-action="add-pages" data-id="${esc(r.id)}" ${["queued", "reviewing"].includes(r.status) ? 'disabled title="Wait for the current review to finish"' : r.pages.length >= 30 ? 'disabled title="Maximum of 30 pages reached"' : ""}>Add Pages</button><button data-action="preview-paper" data-id="${esc(r.id)}">Preview Question Paper</button>${(["pending","failed","needs_images"].includes(r.status) && !r.report) || (S.inCharge && r.status === "completed" && r.report) ? `<button data-action="change-set" data-id="${esc(r.id)}">Change Paper Set</button>` : ""}${["pending", "failed", "needs_images"].includes(r.status) ? `<button class="primary" data-action="review" data-id="${esc(r.id)}" ${r.displayStatus === "awaiting_paper" ? 'disabled title="Upload the matching question-paper PDF first"' : ""}>${r.status === "failed" ? "Retry Review" : "Review and Analyse"}</button>` : ""}${S.inCharge && !["queued", "reviewing"].includes(r.status) ? `<button data-action="clearer" data-id="${esc(r.id)}">Request Clearer Images</button>` : ""}${r.status === "completed" && r.report ? `<button class="primary" data-action="report" data-id="${esc(r.id)}">${r.paperOutdated ? "View Earlier Review PDF" : "View / Download Review PDF"}</button>${!r.paperArchived || S.inCharge ? `<button data-action="review-again" data-id="${esc(r.id)}">Review and Analyse Again</button>` : ""}` : ""}${r.reviewLeaseExpired ? `<button class="primary" data-action="recover" data-id="${esc(r.id)}">Restart Interrupted Review</button>` : ""}${pendingRecheckAvailable(r) ? `<button data-action="recheck-pending" data-id="${esc(r.id)}">Recheck Pending Questions</button>` : ""}${r.revision > 1 ? `<button data-action="history" data-id="${esc(r.id)}">Previous Versions</button>` : ""}</div></article>`,
           )
           .join("")
@@ -992,8 +1019,13 @@
     if (!button) return;
     const r = S.submissions.find((x) => x.id === button.dataset.id);
     if (!r) return;
+    if (!canManageSubmission(r) && button.dataset.action !== "view-shared") return;
     button.disabled = true;
     try {
+      if (button.dataset.action === "view-shared" && r.report) {
+        showReport(r, r.report);
+        return;
+      }
       switch (button.dataset.action) {
         case "recover": {
           await request("/submissions/"+r.id+"/recover",{method:"POST",body:{revision:r.revision}});
@@ -1005,6 +1037,7 @@
           openAddPages(r);
           break;
         }
+        case "view-shared":
         case "pages": {
           for (const u of S.urls) URL.revokeObjectURL(u);
           S.urls = [];
@@ -1212,6 +1245,8 @@
   function showReport(submission, r) {
     S.currentReport = {...submission,report:r};
     $("reportContent").innerHTML = reportMarkup(submission, r);
+    $("downloadPdfBtn").hidden = !canManageSubmission(submission);
+    $("downloadPdfBtn").style.display = canManageSubmission(submission) ? "" : "none";
     $("reportDialog").showModal();
   }
   async function showAnswerEvidence(event) {
@@ -1244,7 +1279,7 @@
     }finally{button.disabled=false;}
   }
   function combinedReport() {
-    const rows = S.submissions.filter((r) => r.status === "completed" && r.report && !r.paperOutdated &&
+    const rows = subjectFilteredRows().filter((r) => canManageSubmission(r) && r.status === "completed" && r.report && !r.paperOutdated &&
       (!$("status").value || r.displayStatus === $("status").value));
     if (!rows.length) return;
     const summary = rows.map((r) => "<tr><td>" + esc(r.context.studentName) + " · " + esc(r.context.roll) +
@@ -1257,6 +1292,8 @@
       "<table><thead><tr><th>Student</th><th>Class / section</th><th>Exam / subject</th><th>Review marks</th></tr></thead><tbody>" + summary +
       "</tbody></table>" + rows.map((r) => '<section data-pdf-new-page style="page-break-before:always;break-before:page">' + reportMarkup(r, r.report, false) + "</section>").join("");
     S.currentReport = { context: { examName: "Combined_Review", className: ctx().year, sectionName: "", subject: "", roll: "" } };
+    $("downloadPdfBtn").hidden = false;
+    $("downloadPdfBtn").style.display = "";
     $("reportDialog").showModal();
   }
   function individualReviewFilename(c) {
@@ -1276,7 +1313,7 @@
       .filter(Boolean).join("_")+".pdf";
   }
   async function downloadPdf() {
-    if (!S.currentReport) return;
+    if (!S.currentReport || !canManageSubmission(S.currentReport)) return;
     if (!window.CampusReviewPdf) throw Error("The PDF library could not load. Please check your connection and retry.");
     const b = $("downloadPdfBtn");
     b.disabled = true;
@@ -1440,6 +1477,7 @@
       await Promise.all([loadQueue(), loadPaper()]);
     });
     $("status").onchange = renderQueue;
+    $("queueSubject").onchange = renderQueue;
     $("allClasses").onchange = run(loadQueue);
     $("queue").onclick = run(queueAction);
     $("downloadPdfBtn").onclick = run(downloadPdf);
