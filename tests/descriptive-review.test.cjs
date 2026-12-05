@@ -421,6 +421,19 @@ test("authenticated submission, owner controls, replacement history and complete
   const uploaded = await call("/submissions", "teacher", script());
   assert.equal(uploaded.status, 201);
   const sid = uploaded.value.id;
+  const sharedQuery = "/submissions?" + new URLSearchParams({year:context.year,classId:context.classId,sectionId:context.sectionId,includeShared:"true"});
+  assert.equal((await call("/submissions","other")).value.submissions.length,0);
+  assert.equal((await call("/submissions?includeShared=true","other")).value.submissions.length,0);
+  const shared = (await call(sharedQuery,"other")).value.submissions.find(r=>r.id===sid);
+  assert.equal(shared.canManage,false);
+  assert.equal(shared.ownerUid,undefined);
+  assert.deepEqual(shared.pages,[{}]);
+  assert.equal((await call(sharedQuery+"&subject=Unknown","other")).value.submissions.length,0);
+  assert.equal((await call(sharedQuery,"teacher")).value.submissions.find(r=>r.id===sid).canManage,true);
+  assert.equal((await call(sharedQuery,"")).status,401);
+  assert.equal((await call("/submissions/"+sid+"/pages/0?view=shared","other")).status,200);
+  assert.equal((await call("/submissions/"+sid+"/pages?view=shared","other",{})).status,403);
+  assert.equal((await call("/submissions/"+sid+"/recover?view=shared","other",{revision:1})).status,403);
   assert.equal(
     (await call("/submissions")).value.submissions[0].displayStatus,
     "awaiting_paper",
@@ -614,6 +627,10 @@ test("authenticated submission, owner controls, replacement history and complete
   const completed = (await call("/submissions/" + sid)).value.submission;
   assert.equal(completed.status, "completed");
   assert.equal(completed.report.aiTotal, 8);
+  const sharedCompleted=(await call(sharedQuery,"other")).value.submissions.find(r=>r.id===sid);
+  assert.equal(sharedCompleted.report.aiTotal,8);
+  assert.equal(sharedCompleted.canManage,false);
+  assert.equal((await call("/submissions/"+sid+"/versions/1/pages/0?view=shared","other")).status,200);
   assert.equal(completed.report.teacherTotal, 6);
   assert.equal(completed.paperOutdated, false);
   assert.equal((await call("/paper", "owner", paper(context, true, 3, "Other sections corrected paper"))).status, 200);
@@ -719,6 +736,7 @@ test("authenticated submission, owner controls, replacement history and complete
   assert.deepEqual(Buffer.from((await call("/submissions/"+sid+"/pages/0")).value),replacementJpeg);
   assert.deepEqual(Buffer.from((await call("/submissions/"+sid+"/versions/2/pages/0")).value),jpeg,"An earlier report opens the original image even after replacement");
   assert.equal((await call("/submissions/"+sid+"/versions/2/pages/0","other")).status,403);
+  assert.equal((await call("/submissions/"+sid+"/versions/2/pages/0?view=shared","other")).status,404);
   assert.equal((await call("/submissions/"+sid+"/versions/99/pages/0")).status,404);
   assert.equal((await call("/submissions/"+sid+"/versions/2/pages/99")).status,404);
   assert.equal(
