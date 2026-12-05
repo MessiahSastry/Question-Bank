@@ -289,7 +289,7 @@ module.exports = function createReviewRouter({
   async function getScript(req, viewOnly = false) {
     const r = await read(C.id(req.params.id));
     if (!r || r.kind !== "script") C.fail("Submission not found.", 404);
-    if (!C.canRead(req.user, r) && !viewOnly)
+    if (!C.canRead(req.user, r) && !(viewOnly && req.query.view === "shared"))
       C.fail("You can only open your own submissions.", 403);
     return r;
   }
