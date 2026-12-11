@@ -418,6 +418,24 @@ function _isModeCommon(subject) { return _modeOf(subject) === 'common' || _modeO
 function _isModeCustom(subject) { return _modeOf(subject) === 'custom'; }
 function _isModeNone(subject)   { return _modeOf(subject) === 'none'; }
 
+// Class 10 memo presentation only; never change the saved marks.
+function _isClass10Memo() {
+  const selected = classes.find(c => c.id === classSel.value);
+  return getClassGroupName(selected?.name || classSel.options[classSel.selectedIndex]?.text || '') === '10';
+}
+
+function _class10DisciplineWrittenSchema(schema) {
+  if (!_isClass10Memo()) return false;
+  const keys = new Set((schema || []).map(st => nkey(st.name)));
+  return keys.has('discipline') && keys.has('written exam');
+}
+
+function _class10NamedMemoCells(subtopics, schema) {
+  if (!_class10DisciplineWrittenSchema(schema) || !subtopics.length) return false;
+  const keys = new Set(schema.map(st => nkey(st.name)));
+  return subtopics.every(st => keys.has(nkey(st.name)));
+}
+
 /* Expand subject list into a row plan: common=1 row, custom=2 rows (header+data), none=1 row.
    For CUSTOM subjects: if ANY of their subtopic headings matches a MAIN header subtopic
    (ignoring (marks), case, and punctuation), we SKIP the extra custom-header row and only keep data row. */
@@ -472,7 +490,10 @@ function _makeRowPlan(subjects) {
         subjNorm.some(v => mainNorm.includes(v));
 
       // Only add custom-header row if headings do NOT overlap with main header
-      if (!overlapsMain) {
+      const needsOwnHeader = _class10DisciplineWrittenSchema(mainSchema)
+        ? !_class10NamedMemoCells(s.subtopics || [], mainSchema)
+        : !overlapsMain;
+      if (needsOwnHeader) {
         rows.push({ kind: 'custom-header', subject: s });
       }
       // Always add the data row
@@ -1491,6 +1512,32 @@ function getExamSubtopicSchema() {
     __examSubtopicSchema = order.map(n => ({ name: n, max: (maxBy[nkey(n)] ?? null) }));
   }
 
+  // Class 10: show Discipline before Written Exam, independent of the
+  // order of individual subject definitions. Keep other component slots.
+  if (_class10DisciplineWrittenSchema(__examSubtopicSchema)) {
+    const disciplineIndex = __examSubtopicSchema.findIndex(st => nkey(st.name) === 'discipline');
+    const writtenIndex = __examSubtopicSchema.findIndex(st => nkey(st.name) === 'written exam');
+    if (disciplineIndex > writtenIndex) {
+      [__examSubtopicSchema[writtenIndex], __examSubtopicSchema[disciplineIndex]] =
+        [__examSubtopicSchema[disciplineIndex], __examSubtopicSchema[writtenIndex]];
+    }
+    // A shared maximum is misleading when science uses a different maximum.
+    for (const st of __examSubtopicSchema) {
+      if (!['discipline', 'written exam'].includes(nkey(st.name))) continue;
+      const maxima = new Set();
+      for (const subject of __examStructure.subjects) {
+        if (_isModeNone(subject)) continue;
+        for (const component of subject.subtopics || []) {
+          if (nkey(component.name) === nkey(st.name) &&
+              typeof component.max === 'number' && Number.isFinite(component.max)) {
+            maxima.add(component.max);
+          }
+        }
+      }
+      if (maxima.size > 1) st.max = null;
+    }
+  }
+
   return __examSubtopicSchema;
 }
 // Columns cache for header + rows
@@ -2410,7 +2457,9 @@ function drawSubjectRow(pdf, rowY, subject) {
     byKey[k] = v;
   }
 
-  const schemaLen = getExamSubtopicSchema().length;
+  const memoSchema = getExamSubtopicSchema();
+  const schemaLen = memoSchema.length;
+  const useNamedCells = _class10NamedMemoCells(subArr, memoSchema);
   const subCellSize = _subtopicCellFont(schemaLen);
   const showAB = v => (v === '' || v === undefined || v === null ? 'AB' : String(v));
 
@@ -2508,7 +2557,15 @@ if (subjMode === 'custom') {
           break;
         }
 
-        // Mode: CUSTOM → show only mapped keys; leave extra schema columns blank
+        // Class 10 custom subjects sharing the main headings must use
+        // component names, not array positions (e.g. Physics and Biology).
+        if (subjMode === 'custom' && useNamedCells) {
+          const txt = Object.prototype.hasOwnProperty.call(byKey, key) ? showAB(byKey[key]) : '-';
+          centerText(pdf, txt, c.x, rowY, subCellSize, COLOR_BLUE, 'bold');
+          break;
+        }
+
+        // Other custom subjects retain their own positional layout.
                 if (subjMode === 'custom') {
           if (!drawSubjectRow.__idx) drawSubjectRow.__idx = 0;
           const idx = drawSubjectRow.__idx++;
