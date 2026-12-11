@@ -861,13 +861,21 @@ firebase.auth().onAuthStateChanged(function(user) {
 });
 
 function sleep(ms){return new Promise(res=>setTimeout(res,ms));}
+const __memoImagePromises = new Map();
 function loadMemoImg(file) {
-  return fetch(file).then(resp => resp.blob()).then(blob => new Promise((resolve, reject) => {
+  if (__memoImagePromises.has(file)) return __memoImagePromises.get(file);
+  const pending = fetch(file).then(resp => {
+    if (!resp.ok) throw new Error('Memo image HTTP ' + resp.status);
+    return resp.blob();
+  }).then(blob => new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = ev => { resolve(ev.target.result); };
     reader.onerror = reject;
     reader.readAsDataURL(blob);
   }));
+  __memoImagePromises.set(file, pending);
+  pending.catch(() => { if (__memoImagePromises.get(file) === pending) __memoImagePromises.delete(file); });
+  return pending;
 }
 let years = [];
 let classes = [];
@@ -1124,7 +1132,7 @@ function showStudentList() {
 yearSel.onchange = () => { __attendanceCache = null; __marksCache?.clear?.(); __photoCache?.clear?.(); __examStructCache?.clear?.(); loadClasses(); };
 classSel.onchange = () => { __attendanceCache = null; __marksCache?.clear?.(); __photoCache?.clear?.(); __examStructCache?.clear?.(); loadSections(); };
 sectionSel.onchange = () => { __attendanceCache = null; __marksCache?.clear?.(); __photoCache?.clear?.(); __examStructCache?.clear?.(); loadExams(); };
-examSel.onchange = () => loadStudents();
+examSel.onchange = () => { __marksCache.clear(); __memoMarksCacheStarted = 0; loadStudents(); };
 
 window.downloadOne = async function(studentId) {
   showSpinner();
@@ -1563,6 +1571,7 @@ function getExamSubtopicSchema() {
 }
 // Columns cache for header + rows
 let __cols = []; // [{key,label,x}] including SUBJECT, MAX MARKS, each subtopic, TOTAL, GRADE
+let __memoColumnCacheKey = null;
 
 /**
  * Build the full column list and spread them evenly between margins.
@@ -1571,6 +1580,8 @@ let __cols = []; // [{key,label,x}] including SUBJECT, MAX MARKS, each subtopic,
 // Auto-fit columns to content (no stretch to full width)
 function computeColumns() {
   const schema = getExamSubtopicSchema(); // [{name,max}]
+  const cacheKey = JSON.stringify(schema);
+  if (__memoColumnCacheKey === cacheKey && __cols.length) return __cols;
   const headers = [
     { key: '__subject', label: 'SUBJECT' },
     { key: '__max',     label: 'MAX MARKS' },
@@ -1703,6 +1714,7 @@ return sumW + gaps;
     return def;
   });
 
+  __memoColumnCacheKey = cacheKey;
   return __cols;
 }
 
@@ -2666,16 +2678,30 @@ const __photoCache = new Map();
 async function urlToDataURL(url) {
   if (!url) return '';
   if (__photoCache.has(url)) return __photoCache.get(url);
-  const res = await fetch(url);
-  const blob = await res.blob();
-  const data = await new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = e => resolve(e.target.result);
-    r.onerror = reject;
-    r.readAsDataURL(blob);
-  });
-  __photoCache.set(url, data);
-  return data;
+  const pending = (async () => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Photo HTTP ' + res.status);
+    const blob = await res.blob();
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = e => resolve(e.target.result);
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  })();
+  __photoCache.set(url, pending);
+  try { return await pending; }
+  catch (error) {
+    if (__photoCache.get(url) === pending) __photoCache.delete(url);
+    throw error;
+  }
+}
+function prefetchMemoPhotos(list) {
+  const limit = pLimit(6);
+  return (list || []).map(stu => limit(async () => {
+    const url = stu.photoUrl || stu.photoURL || (stu.photoPath ? buildStorageUrlFromPath(stu.photoPath) : '');
+    if (url) await urlToDataURL(url);
+  }).catch(() => {}));
 }
 async function drawStudentPhoto(pdf, stu) {
   try {
@@ -2945,6 +2971,14 @@ function formatClass(val) {
 /* ===== Back-side helpers: read any exam for a student and compute subject totals ===== */
   // simple in-memory cache so we don't refetch the same marks repeatedly
 const __marksCache = new Map();
+let __memoMarksCacheStarted = 0;
+function prepareMemoMarksCache() {
+  const now = Date.now();
+  if (now - __memoMarksCacheStarted > 30000) {
+    __marksCache.clear();
+    __memoMarksCacheStarted = now;
+  }
+}
 
 /**
  * Read a student's marks document for a given exam.
@@ -2966,10 +3000,13 @@ async function _readMarksDocFor(stuId, examId) {
     .collection('students').doc(stuId)
     .collection('marks').doc(examId);
 
-  const snap = await ref.get();
-  const data = snap.exists ? (snap.data() || {}) : {};
-  __marksCache.set(cacheKey, data);
-  return data;
+  const pending = ref.get().then(snap => snap.exists ? (snap.data() || {}) : {});
+  __marksCache.set(cacheKey, pending);
+  try { return await pending; }
+  catch (error) {
+    if (__marksCache.get(cacheKey) === pending) __marksCache.delete(cacheKey);
+    throw error;
+  }
 }
 
 async function computeRanksByExam(examIds) {
@@ -2977,13 +3014,13 @@ async function computeRanksByExam(examIds) {
   const out = new Map(); // examId -> Map(studentId -> rank)
   for (const exId of (examIds || [])) {
     const struct = await getExamStructureForExamId(exId);
-    const totals = [];
-    for (const stu of students) {
+    const limit = pLimit(8);
+    const totals = await Promise.all(students.map(stu => limit(async () => {
       const marksObj = await _readMarksDocFor(stu.id, exId);
-      const subs = _extractSubjectTotalsFromMarks(marksObj, struct); // [{total,max}]
+      const subs = _extractSubjectTotalsFromMarks(marksObj, struct);
       const sum = subs.reduce((a,s)=> a + (typeof s.total === 'number' ? s.total : 0), 0);
-      totals.push({ id: stu.id, total: sum });
-    }
+      return { id: stu.id, total: sum };
+    })));
     totals.sort((a,b)=> b.total - a.total);
     let last = null, rank = 1, lastRank = 1;
     totals.forEach((t,i) => {
@@ -3399,9 +3436,9 @@ function pLimit(concurrency){
 
 // Build full dataset for all students in parallel (uses caches)
 async function getAllStudentFullData(){
-  // warm caches shared by all students
-  await getSectionAttendance();
-  await getExamStructure();
+  prepareMemoMarksCache();
+  // Independent shared reads can run concurrently.
+  await Promise.all([getSectionAttendance(), getExamStructure()]);
 
   const limit = pLimit(8);
   const results = await Promise.all(
@@ -3499,12 +3536,7 @@ const structSubjects = Array.isArray(structure.subjects)
   : [];
 
   // 1) Read marks doc for this student
-  const marksDoc = await db.collection('years').doc(year)
-    .collection('classes').doc(classId)
-    .collection('sections').doc(sectionId)
-    .collection('students').doc(stu.id)
-    .collection('marks').doc(examId).get();
-  const marks = marksDoc.exists ? (marksDoc.data() || {}) : {};
+  const marks = await _readMarksDocFor(stu.id, examId);
   // Use the same subject-total extractor the back page uses
 const reconciledTotals = _extractSubjectTotalsFromMarks(marks, structure); // [{name,total,max}]
 const recByName = new Map(
@@ -3908,12 +3940,14 @@ if (studentArr && studentArr.length && Array.isArray(studentArr[0].subjects)) {
 } else {
   fullDataArr = await getAllStudentFullData();
 }
+  const photoTasks = prefetchMemoPhotos(fullDataArr);
   for (let idx = 0; idx < fullDataArr.length; idx++) {
+    await photoTasks[idx];
     let student = fullDataArr[idx];
     const memoImgData = await getMemo();
     if (idx===0 && !isSingle) { pdf = new window.jspdf.jsPDF({orientation: "portrait", unit: "px", format: [2481, 3509]}); }
     else if (idx > 0 || !isSingle) pdf.addPage([2481,3509], 'p');
-   pdf.addImage(memoImgData, "PNG", 0, 0, 2481, 3509);
+   pdf.addImage(memoImgData, "PNG", 0, 0, 2481, 3509, "memo-front-template", "FAST");
 
     /* removed front-page heading IIFE */
 const centerX = 1212;
@@ -4079,7 +4113,7 @@ try {
       if (backPlan.examCols && backPlan.examCols.length) {
   const backData = await buildBackDataForStudent(student);
   pdf.addPage([3509, 2481], "l");
-  pdf.addImage(await loadMemoImg("memo-back-for-all.png"), "PNG", 0, 0, 3509, 2481); drawBackPageLandscape(pdf, backData, backPlan, exams, student);
+  pdf.addImage(await loadMemoImg("memo-back-for-all.png"), "PNG", 0, 0, 3509, 2481, "memo-back-template", "FAST"); drawBackPageLandscape(pdf, backData, backPlan, exams, student);
 }
     } catch (e) {
       console.warn("Back page build failed (preview):", e);
@@ -4097,7 +4131,9 @@ async function showPreviewPDF(stuArr) {
   if (backPlan.examCols && backPlan.examCols.length) {
   __ranksByExam = await computeRanksByExam(backPlan.examCols);
 }
+  const photoTasks = prefetchMemoPhotos(stuArr);
   for (let idx = 0; idx < stuArr.length; idx++) {
+    await photoTasks[idx];
     const student = stuArr[idx];
     const memoImgData = await getMemo();
 
@@ -4107,7 +4143,7 @@ async function showPreviewPDF(stuArr) {
     } else {
       pdf.addPage([2481, 3509], "p");
     }
-    pdf.addImage(memoImgData, "PNG", 0, 0, 2481, 3509);
+    pdf.addImage(memoImgData, "PNG", 0, 0, 2481, 3509, "memo-front-template", "FAST");
 
     // header
     const exam = examSel.options[examSel.selectedIndex].textContent;
@@ -4246,7 +4282,7 @@ try {
     pdf.addImage(
       await loadMemoImg("memo-back-for-all.png"),
       "PNG",
-      0, 0, 3509, 2481
+      0, 0, 3509, 2481, "memo-back-template", "FAST"
     );
     drawBackPageLandscape(pdf, backData, backPlan, exams, student);
   }
