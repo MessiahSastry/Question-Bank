@@ -591,6 +591,11 @@ function buildSubjectY(n) {
 
 // Load the common memo PNG (dataURL) once per page
 let __memoCache = null;
+let __backMemoCache = null;
+async function getBackMemo() {
+  if (!__backMemoCache) __backMemoCache = await loadMemoImg('memo-back-for-all.png');
+  return __backMemoCache;
+}
 async function getMemo() {
   if (!__memoCache) __memoCache = await loadMemoImg(MEMO_PNG_FILE);
   return __memoCache;
@@ -1137,9 +1142,18 @@ examSel.onchange = () => { __marksCache.clear(); __memoMarksCacheStarted = 0; lo
 window.downloadOne = async function(studentId) {
   showSpinner();
   try {
+    __marksCache.clear();
+    __memoMarksCacheStarted = Date.now();
+    __attendanceCache = null;
+    __examStructCache.clear();
+    __examStructure = null;
+    __ranksByExam = null;
     // ✅ Always build the full dataset (ensures ranks, totals, attendance, subjects are included)
-    const all = await getAllStudentFullData();
-    const one = all.find(s => s.id === studentId);
+    const selected = students.find(s => s.id === studentId);
+    const showRanks = (window.getRankMode ? getRankMode() : 'ALL') !== 'NONE';
+    const one = !selected ? null : showRanks
+      ? (await getAllStudentFullData()).find(s => s.id === studentId)
+      : await fetchStudentData(selected);
     if (!one) {
       showToast("Student not found.");
       return;
@@ -1166,9 +1180,21 @@ console.log("📝 Individual download student data:", {
 previewBtn.onclick = async () => {
   showSpinner();
   try {
+    __marksCache.clear();
+    __memoMarksCacheStarted = Date.now();
+    __attendanceCache = null;
+    __examStructCache.clear();
+    __examStructure = null;
+    __ranksByExam = null;
     pdfPreview.innerHTML = `<i>Generating preview...</i>`;
-    await sleep(150);
-    let fullDataArr = await getAllStudentFullData();
+    const showRanks = (window.getRankMode ? getRankMode() : 'ALL') !== 'NONE';
+    let fullDataArr;
+    if (showRanks) {
+      fullDataArr = await getAllStudentFullData();
+    } else {
+      await Promise.all([getSectionAttendance(), getExamStructure()]);
+      fullDataArr = await Promise.all(students.slice(0,3).map(stu => fetchStudentData(stu)));
+    }
     await showPreviewPDF(fullDataArr.slice(0,3));
   } finally {
     hideSpinner();
@@ -1177,6 +1203,12 @@ previewBtn.onclick = async () => {
 downloadAllBtn.onclick = async () => {
   showSpinner();
   try {
+    __marksCache.clear();
+    __memoMarksCacheStarted = Date.now();
+    __attendanceCache = null;
+    __examStructCache.clear();
+    __examStructure = null;
+    __ranksByExam = null;
     const fullDataArr = await getAllStudentFullData();
     await generatePDF(fullDataArr, false);
     showToast("Download completed.");
@@ -1464,7 +1496,8 @@ async function getExamStructure() {
   }
   const built = await buildExamStructure(examObj, { year, classId, sectionId });
   __examStructCache.set(key, built);
-  /* no global mutation here */
+  __examStructure = built;
+  __examHasSubtopics = !!built.hasSubtopics;
   return built;
 }
 // Get the exam structure for a specific examId (used by back page)
@@ -3913,7 +3946,12 @@ if (typeof marksVal === 'number' && typeof fixedMax === 'number' && fixedMax > 0
   return { subjectList, rows, headerMaxByExam };
 }
 
+function setMemoProgress(message) {
+  const label = document.getElementById('memoProgressLabel');
+  if (label) label.textContent = message;
+}
 function showSpinner() {
+  setMemoProgress('Loading marks and attendance...');
   document.getElementById('spinnerOverlay').style.display = 'flex';
 }
 function hideSpinner() {
@@ -3926,7 +3964,8 @@ async function generatePDF(studentArr, isSingle) {
   let examObj = exams.find(e => e.id === examId);
   let fullDataArr = [];
 var pdf = new window.jspdf.jsPDF({orientation: "portrait", unit: "px", format: [2481, 3509]});
-if (backPlan.examCols && backPlan.examCols.length) {
+if (backPlan.examCols && backPlan.examCols.length && (window.getRankMode ? getRankMode() : 'ALL') !== 'NONE') {
+  setMemoProgress('Calculating examination ranks...');
   __ranksByExam = await computeRanksByExam(backPlan.examCols);
 }
 
@@ -3942,6 +3981,8 @@ if (studentArr && studentArr.length && Array.isArray(studentArr[0].subjects)) {
 }
   const photoTasks = prefetchMemoPhotos(fullDataArr);
   for (let idx = 0; idx < fullDataArr.length; idx++) {
+    setMemoProgress('Generating memo ' + (idx + 1) + ' of ' + fullDataArr.length + '...');
+    if (idx % 3 === 0) await sleep(0);
     await photoTasks[idx];
     let student = fullDataArr[idx];
     const memoImgData = await getMemo();
@@ -4113,7 +4154,7 @@ try {
       if (backPlan.examCols && backPlan.examCols.length) {
   const backData = await buildBackDataForStudent(student);
   pdf.addPage([3509, 2481], "l");
-  pdf.addImage(await loadMemoImg("memo-back-for-all.png"), "PNG", 0, 0, 3509, 2481, "memo-back-template", "FAST"); drawBackPageLandscape(pdf, backData, backPlan, exams, student);
+  pdf.addImage(await getBackMemo(), "PNG", 0, 0, 3509, 2481, "memo-back-template", "FAST"); drawBackPageLandscape(pdf, backData, backPlan, exams, student);
 }
     } catch (e) {
       console.warn("Back page build failed (preview):", e);
@@ -4121,6 +4162,9 @@ try {
 
     } // ← end for loop
 
+  if (!fullDataArr.length) { showToast('No students to download.'); return; }
+  setMemoProgress('Saving PDF...');
+  await sleep(0);
   pdf.save(isSingle ? `progress_card_${fullDataArr[0].roll || 'student'}.pdf`
                     : `progress_cards_${classSel.options[classSel.selectedIndex].text}_${sectionSel.options[sectionSel.selectedIndex].text}.pdf`);
 }
@@ -4128,11 +4172,13 @@ try {
 // ========== PREVIEW RENDER ===============
 async function showPreviewPDF(stuArr) {
   let pdf;
-  if (backPlan.examCols && backPlan.examCols.length) {
+  if (backPlan.examCols && backPlan.examCols.length && (window.getRankMode ? getRankMode() : 'ALL') !== 'NONE') {
+  setMemoProgress('Calculating examination ranks...');
   __ranksByExam = await computeRanksByExam(backPlan.examCols);
 }
   const photoTasks = prefetchMemoPhotos(stuArr);
   for (let idx = 0; idx < stuArr.length; idx++) {
+    setMemoProgress('Preparing preview ' + (idx + 1) + ' of ' + stuArr.length + '...');
     await photoTasks[idx];
     const student = stuArr[idx];
     const memoImgData = await getMemo();
@@ -4280,7 +4326,7 @@ try {
     const backData = await buildBackDataForStudent(student);
     pdf.addPage([3509, 2481], "l");
     pdf.addImage(
-      await loadMemoImg("memo-back-for-all.png"),
+      await getBackMemo(),
       "PNG",
       0, 0, 3509, 2481, "memo-back-template", "FAST"
     );
@@ -4324,7 +4370,7 @@ page.render({ canvasContext: ctx, viewport });
 ">
   <div style="text-align:center">
     <div class="lds-dual-ring"></div>
-    <div style="margin-top:14px; color:#195084; font-size:1.14em;">Downloading...</div>
+    <div id="memoProgressLabel" style="margin-top:14px; color:#195084; font-size:1.14em;">Loading marks and attendance...</div>
   </div>
 </div>
 <script>
