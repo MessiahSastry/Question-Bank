@@ -630,6 +630,27 @@ const ATT_MONTHS_AX = [
 
 // Draws a centered, auto-expanding attendance table.
 // It shows months up to the last one that has any data (work or pres > 0).
+// All classes: calculate absence from the same monthly values printed in the memo.
+// Preserve half-day attendance; do not show zero when no working days are recorded.
+function memoAbsentDays(attArr) {
+  let work = 0, present = 0;
+  for (const month of Array.isArray(attArr) ? attArr : []) {
+    const w = Number(month?.work);
+    const p = Number(month?.pres);
+    if (Number.isFinite(w) && w > 0) work += w;
+    if (Number.isFinite(p) && p >= 0) present += p;
+  }
+  if (work === 0) return null;
+  return Math.max(0, Math.round((work - present) * 100) / 100);
+}
+
+function drawMemoAbsentDays(pdf, student) {
+  const days = memoAbsentDays(student?.attendance);
+  const text = days === null ? 'Absent: N/A' : 'Absent: ' + days + (days === 1 ? ' Day' : ' Days');
+  // Right-align beneath Percentage, clear of the photo and marks header.
+  rightText(pdf, text, HEAD_PHOTO.x - 35, HEAD_PERCENT[1] + 120, 52, COLOR_RED, 'bold');
+}
+
 function drawAttendanceTable(pdf, attArr) {
   // --- Target frame (the light attendance box area on your template) ---
   // Adjust these two numbers only if your template box changes.
@@ -3990,6 +4011,7 @@ if (!rowSubs.length) {
 // Build vertical positions and draw header
 const rowPlan = _makeRowPlan(rowSubs || []);
 const { rowsY, totalY } = buildSubjectY(rowSubs);
+drawMemoAbsentDays(pdf, student);
 drawSubjectsHeader(pdf, SUBJECT_HEADER_Y);
 // move ONLY the TOTAL band down
 const totalYAdj = Math.min(totalY + TOTAL_SHIFT_PX, SUBJECT_LAYOUT.endY - 20);
@@ -4157,6 +4179,7 @@ if (!rowSubs.length) {
 
 const rowPlan = _makeRowPlan(rowSubs || []);
 const { rowsY, totalY } = buildSubjectY(rowSubs);
+drawMemoAbsentDays(pdf, student);
 drawSubjectsHeader(pdf, SUBJECT_HEADER_Y);
 
 const totalYAdj = Math.min(totalY + TOTAL_SHIFT_PX, SUBJECT_LAYOUT.endY - 20);
