@@ -46,6 +46,13 @@ async function main() {
     const teacher = await session("teacher@stpatricksschool.com", true);
     await teacher.page.goto(base + "/question-paper-uploads.html?year=2026-27&classId=c6&sectionId=a");
     await teacher.page.locator('#qp-exam option[value="fa3"]').waitFor({ state: "attached" });
+    assert.equal(await teacher.page.locator('.qp-header .school-title').innerText(),"St. Patrick's School");
+    assert.equal(await teacher.page.locator('.qp-header .school-subtitle').innerText(),'IIT & NEET FOUNDATION');
+    assert.equal(await teacher.page.locator('#qp-academic-year').innerText(),'2026-27');
+    assert.equal(await teacher.page.locator('#qp-section').count(),0);
+    assert.equal(await teacher.page.locator('#qp-account').count(),0);
+    assert.equal(await teacher.page.locator('#qp-admin').count(),0);
+    assert.doesNotMatch(await teacher.page.locator('body').innerText(),/Messiah|admin|submitted question papers|visible only|JPEG|24 MB/i);
     // Open the app's own menu, search it and choose using its visible options.
     const classChoice = teacher.page.getByRole('combobox',{name:'Class',exact:true});
     await classChoice.click();
@@ -74,6 +81,8 @@ async function main() {
     assert.equal(await teacher.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await teacher.page.getByRole("button", { name: "Save Question Paper", exact: true }).click();
     await teacher.page.waitForFunction(() => document.getElementById("qp-message").textContent.includes("Saved 2"));
+    assert.equal(await teacher.page.locator('#qp-message').innerText(),'Saved 2 question-paper image(s).');
+    assert.doesNotMatch(await teacher.page.locator('body').innerText(),/Messiah|admin|submitted question papers/i);
     assert.equal(await teacher.page.locator('.qp-page-tile').count(), 0); assert.deepEqual(teacher.errors, []);
     await teacher.page.goto(base + '/exam-builder.html');
     await teacher.page.waitForFunction(() => document.getElementById('exam-source-dropdown').children.length > 0);
@@ -83,6 +92,8 @@ async function main() {
     const admin = await session(ADMIN);
     await admin.page.goto(base + "/question-paper-uploads.html?year=2026-27&classId=c6&sectionId=a");
     await admin.page.getByRole('link', {name:'Use in Foundation Exam Builder'}).waitFor();
+    assert.equal(await admin.page.getByRole('heading',{name:'Submitted Question Papers',exact:true}).count(),1);
+    assert.doesNotMatch(await admin.page.locator('body').innerText(),/Only your admin account|Messiah Sastry|visible only/i);
     await admin.page.getByRole('button', {name:'View Images',exact:true}).click();
     await admin.page.waitForFunction(() => document.querySelectorAll('.qp-preview-images img').length === 4);
     await admin.page.getByRole('button', {name:'Close',exact:true}).click();
@@ -107,8 +118,9 @@ async function main() {
     assert.equal(saved.subjects[0].sections[0].questions.length,4); assert.match(saved.subjects[0].sections[0].questions[0].text,/First question/);
     assert.deepEqual(saved.subjects[0].sections[0].questions[0].options,['One','Two','Three','Four']); assert.deepEqual(admin.errors,[]);
     await admin.context.close();
-    console.log('Chromium passed: custom dropdown search/keyboard/mobile bounds; custom saved-exam suggestions and uploaded-paper menu; mobile teacher photos/rotation/reordering/private save; teacher source exclusion; admin preview/deep link/image counts/prompt/ZIP; returned questions build an ordered exam draft.');
+    console.log('Chromium passed: shared school header and concise teacher upload UI; no section selector, account labels or admin panel/copy for teachers; custom dropdown search/keyboard/mobile bounds; mobile photo uploads; admin-only submitted papers; full image/prompt/ZIP-to-exam-draft flow.');
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
+
 
