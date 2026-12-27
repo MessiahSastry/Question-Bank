@@ -38,7 +38,7 @@ async function main() {
         else if (url.pathname.endsWith("/submissions/qp_fixture")) result = paper;
         else if (url.pathname.endsWith("/submissions")) result = { submissions: [paper] };
         else if (!url.searchParams.get("year")) result = { years: [{ id: "2026-27", name: "2026-27" }] };
-        else result = { year: "2026-27", classId: "c6", className: "6th Class", classes: [{ id: "c6", name: "6th Class" }], sections: [{ id: "a", name: "A" }], exams: [{ id: "fa3", name: "FA3", subjects: ["Biology", "English 1", "English 2"] }] };
+        else result = { year: "2026-27", classId: "c6", className: "6th Class", classes: Array.from({length:8},(_,i)=>({id:'c'+(i+3),name:(i+3)+'th Class'})), sections: [{ id: "a", name: "A" }], exams: [{ id: "fa3", name: "FA3", subjects: ["Biology", "English 1", "English 2"] }] };
         return route.fulfill({ contentType: "application/json", headers, body: JSON.stringify(result) });
       });
       return { context, page, errors, calls };
@@ -46,7 +46,23 @@ async function main() {
     const teacher = await session("teacher@stpatricksschool.com", true);
     await teacher.page.goto(base + "/question-paper-uploads.html?year=2026-27&classId=c6&sectionId=a");
     await teacher.page.locator('#qp-exam option[value="fa3"]').waitFor({ state: "attached" });
-    await teacher.page.selectOption("#qp-exam", "fa3"); await teacher.page.selectOption("#qp-subject", "Biology");
+    // Open the app's own menu, search it and choose using its visible options.
+    const classChoice = teacher.page.getByRole('combobox',{name:'Class',exact:true});
+    await classChoice.click();
+    await teacher.page.getByRole('combobox',{name:'Search class',exact:true}).fill('6th');
+    await teacher.page.getByRole('option',{name:'6th Class',exact:true}).click();
+    assert.equal(await classChoice.getAttribute('aria-expanded'),'false');
+    await teacher.page.getByRole('combobox',{name:'Exam Name',exact:true}).click();
+    const menuBounds = await teacher.page.locator('.qp-select-popover').boundingBox();
+    assert.ok(menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 390);
+    await teacher.page.getByRole('option',{name:'FA3',exact:true}).click();
+    const subjectChoice = teacher.page.getByRole('combobox',{name:'Subject',exact:true});
+    await subjectChoice.press('ArrowDown'); await subjectChoice.press('End'); await subjectChoice.press('Enter');
+    assert.equal(await teacher.page.locator('#qp-subject').inputValue(),'English 2');
+    await subjectChoice.click(); await subjectChoice.press('Escape');
+    assert.equal(await subjectChoice.getAttribute('aria-expanded'),'false');
+    await subjectChoice.click(); await teacher.page.getByRole('option',{name:'Biology',exact:true}).click();
+    assert.equal(await teacher.page.locator('#qp-subject').getAttribute('aria-hidden'),'true');
     assert.equal(await teacher.page.locator("#qp-camera-input").getAttribute("capture"), "environment");
     await teacher.page.setInputFiles("#qp-files", [{ name: "page1.png", mimeType: "image/png", buffer: PNG }, { name: "page2.png", mimeType: "image/png", buffer: PNG }]);
     await teacher.page.waitForFunction(() => document.querySelectorAll(".qp-page-tile").length === 2);
@@ -72,6 +88,11 @@ async function main() {
     await admin.page.getByRole('button', {name:'Close',exact:true}).click();
     await admin.page.getByRole('link', {name:'Use in Foundation Exam Builder'}).click();
     await admin.page.waitForFunction(() => document.querySelector('#qp-builder-papers')?.textContent.includes('4 images') && document.querySelector('.num-questions-input'));
+    assert.equal(await admin.page.locator('#exam-name-input').getAttribute('list'),null);
+    await admin.page.getByRole('combobox',{name:'Exam Name',exact:true}).click();
+    await admin.page.getByRole('option',{name:'FA3',exact:true}).click();
+    await admin.page.getByRole('combobox',{name:'Biology',exact:true}).click();
+    await admin.page.getByRole('option',{name:/Biology — 4 images/}).click();
     await admin.page.fill('.num-questions-input','4'); await admin.page.fill('.marks-per-question-input','1'); await admin.page.fill('#max-marks-input','4'); await admin.page.fill('.qp-source-numbers','1-4');
     await admin.page.getByRole('button', {name:'Prepare Dot Prompt',exact:true}).click();
     assert.ok((await admin.page.inputValue('#qp-builder-prompt')).includes('source question numbers: 1-4'));
@@ -86,7 +107,8 @@ async function main() {
     assert.equal(saved.subjects[0].sections[0].questions.length,4); assert.match(saved.subjects[0].sections[0].questions[0].text,/First question/);
     assert.deepEqual(saved.subjects[0].sections[0].questions[0].options,['One','Two','Three','Four']); assert.deepEqual(admin.errors,[]);
     await admin.context.close();
-    console.log('Chromium passed: mobile teacher photos/rotation/reordering/private save; teacher source exclusion; admin preview/deep link/image counts/prompt/ZIP; returned questions build an ordered exam draft.');
+    console.log('Chromium passed: custom dropdown search/keyboard/mobile bounds; custom saved-exam suggestions and uploaded-paper menu; mobile teacher photos/rotation/reordering/private save; teacher source exclusion; admin preview/deep link/image counts/prompt/ZIP; returned questions build an ordered exam draft.');
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
+
