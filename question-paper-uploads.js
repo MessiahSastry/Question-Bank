@@ -1,12 +1,13 @@
-/* Photograph, arrange and submit question papers. Only the named admin can read submissions. */
+/* Photograph, arrange and submit question papers. */
 (() => {
   "use strict";
   const Q = window.QuestionPaperUploads, $ = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
-  const S = { user: null, pages: [], exams: [], busy: false, requestId: null, catalogRequest: 0, listRequest: 0 };
+  const S = { user: null, pages: [], exams: [], sectionId: "", busy: false, requestId: null, catalogRequest: 0, listRequest: 0 };
   firebase.initializeApp({ apiKey: "AIzaSyAszVhWXUUOYLQ7VimKmPKf1yEu_CI9RCE", authDomain: "stpatricks-questionbank.firebaseapp.com", projectId: "stpatricks-questionbank", appId: "1:917615322861:web:c6c890aa2184dd395b8ee4" });
-  const ctx = () => ({ year: $("qp-year").value, classId: $("qp-class").value, sectionId: $("qp-section").value, examId: $("qp-exam").value, subject: $("qp-subject").value });
+  const ctx = () => ({ year: $("qp-year").value, classId: $("qp-class").value, sectionId: S.sectionId, examId: $("qp-exam").value, subject: $("qp-subject").value });
   function notice(text, error = false) { $("qp-message").hidden = false; $("qp-message").textContent = text; $("qp-message").className = "qp-notice " + (error ? "qp-error" : ""); }
+  function clearNotice() { $("qp-message").hidden = true; $("qp-message").textContent = ""; }
   function options(id, rows, placeholder, selected = "") {
     const select = $(id); select.replaceChildren(new Option(placeholder, ""));
     rows.forEach(row => select.add(new Option(row.name || row.id, row.id)));
@@ -27,8 +28,13 @@
   async function catalog(level = "class", prefill = false) {
     const ticket = ++S.catalogRequest, c = ctx();
     S.exams = []; options("qp-exam", [], "Loading saved exams…"); options("qp-subject", [], "Select exam first");
-    if (level === "year") { options("qp-class", [], "Loading saved classes…"); options("qp-section", [], "All sections"); c.classId = ""; c.sectionId = ""; }
-    if (level === "class") c.sectionId = prefill ? params.get("sectionId") || "" : "";
+    $("qp-academic-year").textContent = c.year;
+    if (level === "year") { options("qp-class", [], "Loading saved classes…"); S.sectionId = ""; c.classId = ""; c.sectionId = ""; }
+    if (level === "class") {
+      // Carry the Section Tools context without asking for a section again.
+      S.sectionId = prefill ? params.get("sectionId") || (!params.has("classId") ? localStorage.getItem("sp_selectedSectionId") || "" : "") : "";
+      c.sectionId = S.sectionId;
+    }
     if (!c.year) { options("qp-class", [], "Select academic year"); options("qp-exam", [], "Select class first"); return; }
     try {
       const data = await Q.request(S.user, "/catalog" + Q.query({ year: c.year, classId: c.classId, sectionId: c.sectionId }));
@@ -37,11 +43,11 @@
         options("qp-class", data.classes, "Select class", prefill ? params.get("classId") || localStorage.getItem("sp_selectedClassId") || "" : "");
         if ($("qp-class").value) return catalog("class", prefill);
       }
-      if (level === "class") options("qp-section", data.sections, "All sections", c.sectionId);
       S.exams = data.exams;
       options("qp-exam", data.exams, "Select exam", prefill ? params.get("examId") || "" : "");
       subjects(prefill ? params.get("subject") || "" : "");
     } catch (error) {
+      if (ticket === S.catalogRequest && S.sectionId && error.message === "Choose a saved section.") { S.sectionId = ""; return catalog("class"); }
       if (ticket === S.catalogRequest) { options("qp-exam", [], "Could not load exams"); notice(error.message, true); }
     }
   }
@@ -95,22 +101,23 @@
       for (const file of files) additions.push({ blob: await imageBlob(file) });
       if ([...S.pages, ...additions].reduce((n, p) => n + p.blob.size, 0) > 24 * 1024 * 1024) throw Error("The paper exceeds 24 MB. Use smaller images.");
       additions.forEach(page => { page.url = URL.createObjectURL(page.blob); S.pages.push(page); });
-      changed(); notice("Check the page order, rotate any sideways photos, then save.");
+      changed(); clearNotice();
     } catch (error) { notice(error.message, true); }
     finally { busy(false); renderPages(); }
   }
   async function submissions(all = false) {
+    if (!Q.isAdmin(S.user) || !$("qp-submissions")) return;
     const ticket = ++S.listRequest;
     $("qp-submissions").textContent = "Loading papers…";
     try {
       const c = ctx(), filters = all ? {} : { year: c.year, classId: c.classId, sectionId: c.sectionId, examId: c.examId, subject: c.subject };
       const data = await Q.request(S.user, "/submissions" + Q.query(filters));
-      if (ticket !== S.listRequest) return;
+      if (ticket !== S.listRequest || !Q.isAdmin(S.user) || !$("qp-submissions")) return;
       $("qp-submissions").replaceChildren();
       if (!data.submissions.length) $("qp-submissions").textContent = "No matching question papers have been submitted.";
       data.submissions.forEach(paper => {
         const card = document.createElement("article"); card.className = "qp-submission";
-        card.innerHTML = '<h3>' + Q.esc(paper.context.className + " · " + paper.context.subject + " · " + paper.context.examName) + '</h3><p>' + Q.esc(paper.pageCount + " images · " + paper.context.sectionName + " · " + paper.context.year) + '</p><p class="qp-muted">' + Q.esc(paper.teacherName + " · " + Q.date(paper.createdAt)) + '</p><div class="qp-actions"><button type="button" data-action="preview">View Images</button><button type="button" data-action="download" class="qp-secondary">Download Images ZIP</button><a class="qp-link" href="exam-builder.html?uploadedPaper=' + encodeURIComponent(paper.id) + '">Use in Foundation Exam Builder</a></div>';
+        card.innerHTML = '<h3>' + Q.esc(paper.context.className + " · " + paper.context.subject + " · " + paper.context.examName) + '</h3><p>' + Q.esc(paper.pageCount + " images · " + paper.context.year) + '</p><p class="qp-muted">' + Q.esc(paper.teacherName + " · " + Q.date(paper.createdAt)) + '</p><div class="qp-actions"><button type="button" data-action="preview">View Images</button><button type="button" data-action="download" class="qp-secondary">Download Images ZIP</button><a class="qp-link" href="exam-builder.html?uploadedPaper=' + encodeURIComponent(paper.id) + '">Use in Foundation Exam Builder</a></div>';
         card.querySelector('[data-action="preview"]').onclick = () => Q.preview(S.user, paper);
         card.querySelector('[data-action="download"]').onclick = async event => {
           event.target.disabled = true;
@@ -120,35 +127,42 @@
         };
         $("qp-submissions").appendChild(card);
       });
-    } catch (error) { if (ticket === S.listRequest) $("qp-submissions").textContent = error.message; }
+    } catch (error) { if (ticket === S.listRequest && $("qp-submissions")) $("qp-submissions").textContent = error.message; }
+  }
+  function mountSubmissionList(user) {
+    ++S.listRequest;
+    $("qp-admin")?.remove();
+    if (!Q.isAdmin(user)) return;
+    const panel = document.createElement("section"); panel.id = "qp-admin"; panel.className = "qp-card";
+    panel.innerHTML = '<h2>Submitted Question Papers</h2><div class="qp-actions"><button id="qp-refresh" type="button">Show Matching Papers</button><button id="qp-all" type="button" class="qp-secondary">Show All Papers</button></div><div id="qp-submissions"></div>';
+    document.querySelector(".qp-main").appendChild(panel);
+    $("qp-refresh").onclick = () => submissions(); $("qp-all").onclick = () => submissions(true);
   }
   $("qp-camera").onclick = () => $("qp-camera-input").click(); $("qp-choose").onclick = () => $("qp-files").click();
   $("qp-files").onchange = event => addFiles(event.target); $("qp-camera-input").onchange = event => addFiles(event.target);
   $("qp-year").onchange = () => { changed(); catalog("year"); };
   $("qp-class").onchange = () => { changed(); catalog("class"); };
-  $("qp-section").onchange = () => { changed(); catalog("section"); };
   $("qp-exam").onchange = () => { changed(); subjects(); }; $("qp-subject").onchange = changed;
-  $("qp-refresh").onclick = () => submissions(); $("qp-all").onclick = () => submissions(true);
   $("qp-form").onsubmit = async event => {
     event.preventDefault(); if (S.busy || !S.pages.length) return;
     if (!S.exams.some(exam => exam.id === ctx().examId && exam.subjects.includes(ctx().subject))) return notice("Select a saved class, exam and subject.", true);
     busy(true); S.requestId ||= crypto.randomUUID();
-    notice("Saving question-paper images. Keep this page open until the save is confirmed.");
+    notice("Saving…");
     try {
       const form = new FormData(); form.append("context", JSON.stringify(ctx())); form.append("requestId", S.requestId);
       S.pages.forEach((page, i) => form.append("pages", page.blob, "page_" + String(i + 1).padStart(3, "0") + ".jpg"));
       const result = await Q.request(S.user, "/submissions", { method: "POST", body: form });
       S.pages.forEach(page => URL.revokeObjectURL(page.url)); S.pages = []; S.requestId = null;
-      notice("Saved " + result.pageCount + " question-paper image(s). Only Messiah Sastry's admin account can view this submission.");
+      notice("Saved " + result.pageCount + " question-paper image(s).");
       if (Q.isAdmin(S.user)) submissions();
-    } catch (error) { notice(error.message + "\nYour images are still here. Retry Save without changing them to avoid a duplicate submission.", true); }
+    } catch (error) { notice(error.message, true); }
     finally { busy(false); renderPages(); }
   };
   window.addEventListener("beforeunload", event => { if (S.pages.length || S.busy) { event.preventDefault(); event.returnValue = ""; } });
   firebase.auth().onAuthStateChanged(async user => {
     if (!user) { location.replace("index.html"); return; }
-    S.user = user; $("qp-account").textContent = user.email + (Q.isAdmin(user) ? " · Admin" : " · Teacher");
-    $("qp-upload-card").hidden = false; $("qp-admin").hidden = !Q.isAdmin(user);
+    S.user = user; mountSubmissionList(user);
+    $("qp-upload-card").hidden = false;
     try {
       const data = await Q.request(user, "/catalog");
       const selected = params.get("year") || localStorage.getItem("sp_selectedYear") || data.years[0]?.id || "";
@@ -159,3 +173,4 @@
     } catch (error) { notice(error.message, true); }
   });
 })();
+
