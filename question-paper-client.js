@@ -131,7 +131,170 @@
       "The source images are ordered by subject and page. Folders in the download packet identify each subject; page_001 is its first image. Use only the matching subject's images.",
     ].join("\n");
   }
+  function modernDropdowns() {
+    const selector = '.qp-page select, .qp-panel select, input[list="qp-saved-exams"]';
+    const controls = new Map(); let opened = null, sequence = 0;
+    const make = (tag, className) => { const node = document.createElement(tag); node.className = className; return node; };
+    function enhance(field) {
+      if (controls.has(field)) return;
+      const editable = field.tagName === "INPUT", list = editable ? document.getElementById(field.getAttribute("list")) : field;
+      if (!list) return;
+      const id = "qp-choice-" + ++sequence, wrapper = make("div", "qp-select" + (editable ? " qp-select-editable" : ""));
+      const label = field.labels?.[0] || field.closest(".form-group")?.querySelector("label");
+      if (label && !label.id) label.id = id + "-label";
+      const name = label?.textContent.trim() || field.getAttribute("aria-label") || "Choose an option";
+      field.before(wrapper); wrapper.appendChild(field);
+      let trigger = field, value;
+      if (editable) {
+        field.removeAttribute("list"); field.autocomplete = "off"; field.classList.add("qp-select-input");
+        const toggle = make("button", "qp-select-toggle"); toggle.type = "button"; toggle.tabIndex = -1; toggle.setAttribute("aria-label", "Show " + name.toLowerCase() + " options"); toggle.appendChild(make("span", "qp-select-chevron")); wrapper.appendChild(toggle);
+        toggle.addEventListener("pointerdown", event => event.preventDefault());
+        toggle.onclick = () => opened === control ? close() : open();
+      } else {
+        field.classList.add("qp-select-native"); field.tabIndex = -1; field.setAttribute("aria-hidden", "true");
+        trigger = make("button", "qp-select-trigger"); trigger.type = "button";
+        value = make("span", "qp-select-value"); trigger.append(value, make("span", "qp-select-chevron")); wrapper.appendChild(trigger);
+      }
+      const error = make("div", "qp-select-error"); error.id = id + "-error"; error.hidden = true; error.setAttribute("role", "alert"); wrapper.appendChild(error);
+      trigger.id ||= id + "-trigger"; trigger.setAttribute("role", "combobox"); trigger.setAttribute("aria-haspopup", "listbox"); trigger.setAttribute("aria-expanded", "false"); trigger.setAttribute("aria-controls", id + "-list");
+      if (label) trigger.setAttribute("aria-labelledby", label.id); else trigger.setAttribute("aria-label", name);
+      if (editable) trigger.setAttribute("aria-autocomplete", "list");
+      const control = { field, wrapper, trigger, close, sync, destroy: () => { close(false); observer.disconnect(); if (listObserver) listObserver.disconnect(); } };
+      controls.set(field, control);
+      let popup = null, search = null, options = [], activeIndex = -1, typeahead = "", lastKeyAt = 0;
+      const available = () => Array.from(list.options).map((option, index) => ({ index, value: option.value, text: option.label || option.textContent, disabled: option.disabled || option.parentElement?.tagName === "OPTGROUP" && option.parentElement.disabled }));
+      function sync() {
+        if (!editable) {
+          const text = field.selectedOptions[0]?.label || field.options[0]?.label || "Choose an option";
+          if (value.textContent !== text) value.textContent = text;
+          trigger.title = text; trigger.disabled = field.disabled;
+          trigger.classList.toggle("qp-select-placeholder", !field.value && field.required);
+        }
+        trigger.setAttribute("aria-required", String(field.required));
+        if (field.disabled) close(false);
+        if (field.validity.valid) { error.hidden = true; trigger.removeAttribute("aria-invalid"); trigger.removeAttribute("aria-describedby"); }
+        if (popup) render();
+      }
+      function position() {
+        if (!popup) return;
+        const rect = wrapper.getBoundingClientRect(), viewport = window.visualViewport;
+        const top = viewport?.offsetTop || 0, height = viewport?.height || window.innerHeight, width = viewport?.width || window.innerWidth;
+        const below = top + height - rect.bottom - 12, above = rect.top - top - 12, upward = below < 220 && above > below;
+        popup.style.width = Math.min(rect.width, width - 24) + "px";
+        popup.style.left = Math.max(12, Math.min(rect.left, width - popup.offsetWidth - 12)) + "px";
+        popup.style.maxHeight = Math.max(80, Math.min(340, upward ? above - 6 : below - 6)) + "px";
+        popup.style.top = (upward ? Math.max(top + 10, rect.top - popup.offsetHeight - 6) : rect.bottom + 6) + "px";
+      }
+      function mark(index) {
+        activeIndex = index;
+        if (!popup) return;
+        const nodes = popup.querySelectorAll('[role="option"]');
+        nodes.forEach((node, i) => node.classList.toggle("qp-select-active", i === index));
+        const target = nodes[index];
+        for (const input of [trigger, search].filter(Boolean)) {
+          if (target) input.setAttribute("aria-activedescendant", target.id); else input.removeAttribute("aria-activedescendant");
+        }
+        target?.scrollIntoView?.({ block: "nearest" });
+      }
+      function render() {
+        if (!popup) return;
+        const filter = normal(editable ? field.value : search?.value || "");
+        options = available().filter(option => !filter || normal(option.text).includes(filter));
+        const items = popup.querySelector(".qp-select-options"); items.replaceChildren();
+        options.forEach((option, index) => {
+          const row = make("div", "qp-select-option"); row.id = id + "-option-" + option.index; row.setAttribute("role", "option"); row.setAttribute("aria-selected", String(option.value === field.value));
+          if (option.disabled) row.setAttribute("aria-disabled", "true");
+          const text = make("span", "qp-select-option-text"); text.textContent = option.text; row.appendChild(text);
+          const tick = make("span", "qp-select-tick"); tick.textContent = "✓"; tick.setAttribute("aria-hidden", "true"); row.appendChild(tick);
+          row.addEventListener("pointerdown", event => event.preventDefault());
+          row.addEventListener("pointermove", () => { if (!option.disabled) mark(index); });
+          row.onclick = () => { if (!option.disabled) choose(option); };
+          items.appendChild(row);
+        });
+        if (!options.length) { const empty = make("div", "qp-select-empty"); empty.textContent = "No matching options"; items.appendChild(empty); }
+        const selected = options.findIndex(option => option.value === field.value && !option.disabled);
+        position(); mark(selected >= 0 ? selected : options.findIndex(option => !option.disabled));
+      }
+      function open() {
+        if (field.disabled || !available().length) return;
+        if (opened && opened !== control) opened.close(false);
+        if (popup) return;
+        opened = control; trigger.setAttribute("aria-expanded", "true"); wrapper.classList.add("qp-select-open");
+        popup = make("div", "qp-select-popover"); popup.setAttribute("aria-label", name + " options");
+        if (!editable && available().length > 6) {
+          search = make("input", "qp-select-search"); search.type = "search"; search.placeholder = "Search…"; search.setAttribute("aria-label", "Search " + name.toLowerCase());
+          search.setAttribute("role", "combobox"); search.setAttribute("aria-expanded", "true"); search.setAttribute("aria-controls", id + "-list"); search.setAttribute("aria-autocomplete", "list");
+          search.addEventListener("input", render); search.addEventListener("keydown", keydown); popup.appendChild(search);
+        }
+        const items = make("div", "qp-select-options"); items.id = id + "-list"; items.setAttribute("role", "listbox"); items.setAttribute("aria-label", name); popup.appendChild(items); document.body.appendChild(popup);
+        render(); if (search) search.focus(); else trigger.focus();
+      }
+      function close(focus = true) {
+        if (!popup) return;
+        popup.remove(); popup = null; search = null;
+        trigger.setAttribute("aria-expanded", "false"); trigger.removeAttribute("aria-activedescendant"); wrapper.classList.remove("qp-select-open");
+        if (opened === control) opened = null;
+        if (focus && field.isConnected && !field.disabled) trigger.focus();
+      }
+      function choose(option) {
+        const changed = field.value !== option.value; field.value = option.value; close(); sync();
+        if (changed) { field.dispatchEvent(new Event("input", { bubbles: true })); field.dispatchEvent(new Event("change", { bubbles: true })); }
+      }
+      function keydown(event) {
+        if (event.key === "Escape") { if (popup) { event.preventDefault(); close(); } return; }
+        if (event.key === "Tab") { if (event.target === search) trigger.focus(); close(false); return; }
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && (!editable || popup || event.key.startsWith("Arrow"))) {
+          event.preventDefault();
+          if (!popup) { open(); return; }
+          const enabled = options.map((option, i) => option.disabled ? -1 : i).filter(i => i >= 0); if (!enabled.length) return;
+          let index = enabled.indexOf(activeIndex);
+          index = event.key === "Home" ? 0 : event.key === "End" ? enabled.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + enabled.length) % enabled.length;
+          mark(enabled[index]); return;
+        }
+        if (event.key === "Enter" || event.key === " " && !editable && event.target !== search) {
+          if (popup) { event.preventDefault(); if (activeIndex >= 0) choose(options[activeIndex]); }
+          else if (!editable) { event.preventDefault(); open(); }
+          return;
+        }
+        if (!editable && event.target !== search && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault(); if (!popup) open(); if (!popup) return;
+          typeahead = Date.now() - lastKeyAt < 700 ? typeahead + event.key : event.key; lastKeyAt = Date.now();
+          const index = options.findIndex(option => !option.disabled && normal(option.text).startsWith(normal(typeahead))); if (index >= 0) mark(index);
+        }
+      }
+      trigger.addEventListener("keydown", keydown);
+      trigger.addEventListener("click", () => { if (editable) open(); else if (popup) close(); else open(); });
+      if (editable) field.addEventListener("input", () => { if (!popup) open(); else render(); });
+      field.addEventListener("change", sync);
+      field.addEventListener("invalid", event => {
+        event.preventDefault(); error.textContent = "Please select " + name.toLowerCase() + "."; error.hidden = false;
+        trigger.setAttribute("aria-invalid", "true"); trigger.setAttribute("aria-describedby", error.id);
+        if (!field.form || field.form.querySelector(":invalid") === field) trigger.focus();
+      });
+      if (label) label.addEventListener("click", event => { if (field.isConnected) { event.preventDefault(); trigger.focus(); } });
+      const observer = new MutationObserver(sync); observer.observe(field, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "required", "selected", "label", "value"] });
+      const listObserver = editable ? new MutationObserver(sync) : null;
+      if (listObserver) listObserver.observe(list, { childList: true, subtree: true, attributes: true });
+      control.contains = target => wrapper.contains(target) || popup?.contains(target);
+      control.position = position; sync();
+    }
+    const scan = scope => { if (scope.nodeType !== 1 && scope !== document) return; if (scope.matches?.(selector)) enhance(scope); scope.querySelectorAll(selector).forEach(enhance); };
+    scan(document);
+    new MutationObserver(mutations => {
+      for (const mutation of mutations) for (const node of mutation.addedNodes) scan(node);
+      for (const [field, control] of controls) if (!field.isConnected) { control.destroy(); controls.delete(field); }
+    }).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("pointerdown", event => { if (opened && !opened.contains(event.target)) opened.close(false); });
+    window.addEventListener("resize", () => opened?.position());
+    window.addEventListener("scroll", event => { if (opened && !opened.contains(event.target)) opened.position(); }, true);
+    window.visualViewport?.addEventListener("resize", () => opened?.position());
+  }
   const api = { ADMIN, API, esc, normal, isAdmin, safeName, date, request, query, save, zip, packet, preview, buildPrompt };
   root.QuestionPaperUploads = api;
   if (typeof module !== "undefined") module.exports = api;
+  if (root.document) {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", modernDropdowns, { once: true });
+    else modernDropdowns();
+  }
 })(typeof window === "undefined" ? globalThis : window);
+
