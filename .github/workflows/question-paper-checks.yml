@@ -1,0 +1,25 @@
+name: Check private question-paper uploads
+on:
+  push:
+    branches: [main]
+    paths: ['question-paper-*', 'descriptive-review/question-papers.cjs', 'descriptive-review-functions/**', 'exam-builder.html', 'students.html', 'tests/question-paper*', '.github/workflows/question-paper-checks.yml']
+  pull_request:
+    paths: ['question-paper-*', 'descriptive-review/question-papers.cjs', 'descriptive-review-functions/**', 'exam-builder.html', 'students.html', 'tests/question-paper*', '.github/workflows/question-paper-checks.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated test dependencies
+        run: npm install --prefix "$RUNNER_TEMP/paper-tests" --ignore-scripts --no-package-lock --no-audit --no-fund express@5 multer@2 jsdom@26 playwright@1.62.1
+      - name: Check browser and server syntax
+        run: node --check question-paper-client.js && node --check question-paper-builder.js && node --check question-paper-uploads.js && node --check descriptive-review/question-papers.cjs
+      - name: Check private upload and builder behaviour
+        run: NODE_PATH="$RUNNER_TEMP/paper-tests/node_modules" npm run test:question-papers
+      - name: Check mobile uploads and the complete builder flow in Chromium
+        run: NODE_PATH="$RUNNER_TEMP/paper-tests/node_modules" CAMPUS_PAPER_CHROME="$(command -v google-chrome)" node tests/question-paper-uploads.browser.cjs
