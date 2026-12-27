@@ -1,0 +1,92 @@
+"use strict";
+// Real Chromium checks with school authentication/API fixtures; no live papers are changed.
+const assert = require("node:assert/strict"), fs = require("node:fs"), http = require("node:http"), path = require("node:path"), os = require("node:os");
+const { chromium } = require("playwright");
+const root = path.resolve(__dirname, ".."), ADMIN = "messiah.sastry@stpatricksschool.com";
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC", "base64");
+const paper = { id: "qp_fixture", context: { year: "2026-27", classId: "c6", className: "6th Class", sectionId: "a", sectionName: "A", examId: "fa3", examName: "FA3", subject: "Biology" }, pageCount: 4, teacherName: "Teacher One", createdAt: 1234 };
+async function main() {
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, "http://local").pathname;
+    const filename = path.resolve(root, "." + pathname);
+    if (!filename.startsWith(root + path.sep) || !fs.existsSync(filename)) { res.writeHead(404); return res.end("Not found"); }
+    res.setHeader("Content-Type", ({ ".html": "text/html", ".js": "application/javascript", ".css": "text/css" })[path.extname(filename)] || "application/octet-stream");
+    res.end(fs.readFileSync(filename));
+  });
+  server.listen(0, "127.0.0.1"); await new Promise(resolve => server.once("listening", resolve));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch({ executablePath: process.env.CAMPUS_PAPER_CHROME || chromium.executablePath(), headless: true, args: ["--no-sandbox"] }).catch(async error => { await new Promise(resolve => server.close(resolve)); throw error; });
+  try {
+    async function session(email, mobile = false) {
+      const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 980 }, acceptDownloads: true });
+      const page = await context.newPage(), errors = [], calls = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.addInitScript(() => { localStorage.setItem("sp_selectedYear", "2026-27"); localStorage.setItem("sp_selectedClassId", "c6"); localStorage.setItem("sp_selectedSectionId", "a"); window.open = url => { window.__opened = url; return null; }; });
+      await page.route("https://www.gstatic.com/firebasejs/**", route => {
+        const source = 'window.firebase = {initializeApp(){},auth:()=>({onAuthStateChanged(fn){setTimeout(()=>fn({uid:"fixture",email:' + JSON.stringify(email) + ',getIdToken:async()=>"fixture-token"}),0)}}),firestore:()=>({collection(){return this},where(){return this},get:async()=>({forEach(){}})})};';
+        return route.fulfill({ contentType: "application/javascript", body: source });
+      });
+      await page.route("https://cdnjs.cloudflare.com/**", route => route.fulfill({ contentType: route.request().url().endsWith(".css") ? "text/css" : "application/javascript", body: "" }));
+      await page.route("https://unpkg.com/**", route => route.fulfill({ contentType: "application/javascript", body: "" }));
+      await page.route("**/descriptiveReviewApi/api/v1/question-paper-uploads/**", async route => {
+        const request = route.request(), url = new URL(request.url()); calls.push(request.method() + " " + url.pathname);
+        const headers = { "access-control-allow-origin": base, "access-control-allow-headers": "authorization, content-type", "access-control-allow-methods": "GET, POST, OPTIONS" };
+        if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        if (/\/pages\/\d+$/.test(url.pathname)) return route.fulfill({ contentType: "image/png", body: PNG, headers });
+        let result;
+        if (request.method() === "POST") result = { id: "qp_saved", pageCount: 2, saved: true };
+        else if (url.pathname.endsWith("/submissions/qp_fixture")) result = paper;
+        else if (url.pathname.endsWith("/submissions")) result = { submissions: [paper] };
+        else if (!url.searchParams.get("year")) result = { years: [{ id: "2026-27", name: "2026-27" }] };
+        else result = { year: "2026-27", classId: "c6", className: "6th Class", classes: [{ id: "c6", name: "6th Class" }], sections: [{ id: "a", name: "A" }], exams: [{ id: "fa3", name: "FA3", subjects: ["Biology", "English 1", "English 2"] }] };
+        return route.fulfill({ contentType: "application/json", headers, body: JSON.stringify(result) });
+      });
+      return { context, page, errors, calls };
+    }
+    const teacher = await session("teacher@stpatricksschool.com", true);
+    await teacher.page.goto(base + "/question-paper-uploads.html?year=2026-27&classId=c6&sectionId=a");
+    await teacher.page.locator('#qp-exam option[value="fa3"]').waitFor({ state: "attached" });
+    await teacher.page.selectOption("#qp-exam", "fa3"); await teacher.page.selectOption("#qp-subject", "Biology");
+    assert.equal(await teacher.page.locator("#qp-camera-input").getAttribute("capture"), "environment");
+    await teacher.page.setInputFiles("#qp-files", [{ name: "page1.png", mimeType: "image/png", buffer: PNG }, { name: "page2.png", mimeType: "image/png", buffer: PNG }]);
+    await teacher.page.waitForFunction(() => document.querySelectorAll(".qp-page-tile").length === 2);
+    await teacher.page.locator('.qp-page-tile').first().getByRole('button', {name:'Rotate',exact:true}).click();
+    await teacher.page.waitForFunction(() => !document.getElementById('qp-submit').disabled);
+    await teacher.page.locator('.qp-page-tile [data-action="down"]').first().click();
+    assert.equal(await teacher.page.locator("#qp-admin").isVisible(), false);
+    assert.ok(!teacher.calls.some(call => call.includes("/submissions") && call.startsWith("GET")));
+    assert.equal(await teacher.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await teacher.page.getByRole("button", { name: "Save Question Paper", exact: true }).click();
+    await teacher.page.waitForFunction(() => document.getElementById("qp-message").textContent.includes("Saved 2"));
+    assert.equal(await teacher.page.locator('.qp-page-tile').count(), 0); assert.deepEqual(teacher.errors, []);
+    await teacher.page.goto(base + '/exam-builder.html');
+    await teacher.page.waitForFunction(() => document.getElementById('exam-source-dropdown').children.length > 0);
+    assert.ok(!(await teacher.page.locator('#exam-source-dropdown').textContent()).includes('Uploaded Paper Images'));
+    await teacher.context.close();
+
+    const admin = await session(ADMIN);
+    await admin.page.goto(base + "/question-paper-uploads.html?year=2026-27&classId=c6&sectionId=a");
+    await admin.page.getByRole('link', {name:'Use in Foundation Exam Builder'}).waitFor();
+    await admin.page.getByRole('button', {name:'View Images',exact:true}).click();
+    await admin.page.waitForFunction(() => document.querySelectorAll('.qp-preview-images img').length === 4);
+    await admin.page.getByRole('button', {name:'Close',exact:true}).click();
+    await admin.page.getByRole('link', {name:'Use in Foundation Exam Builder'}).click();
+    await admin.page.waitForFunction(() => document.querySelector('#qp-builder-papers')?.textContent.includes('4 images') && document.querySelector('.num-questions-input'));
+    await admin.page.fill('.num-questions-input','4'); await admin.page.fill('.marks-per-question-input','1'); await admin.page.fill('#max-marks-input','4'); await admin.page.fill('.qp-source-numbers','1-4');
+    await admin.page.getByRole('button', {name:'Prepare Dot Prompt',exact:true}).click();
+    assert.ok((await admin.page.inputValue('#qp-builder-prompt')).includes('source question numbers: 1-4'));
+    const downloadEvent = admin.page.waitForEvent('download');
+    await admin.page.getByRole('button', {name:'Download Images + Prompt ZIP',exact:true}).click();
+    const download = await downloadEvent, target = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qp-packet-')), 'packet.zip');
+    await download.saveAs(target); const zip = fs.readFileSync(target);
+    assert.equal(zip.readUInt32LE(0),0x04034b50); assert.ok(zip.includes(Buffer.from('page_004.png'))); assert.ok(zip.includes(Buffer.from('Prompt_for_Dot.txt'))); assert.ok(zip.includes(Buffer.from('Exam_Model.json')));
+    await admin.page.fill('#global-paste-area','1. First question A) One B) Two C) Three D) Four\n2. Second question\n3. Third question\n4. Fourth question');
+    await admin.page.getByRole('button', {name:'Build Exam Draft',exact:true}).click(); await admin.page.waitForURL('**/exam-review.html');
+    const saved = await admin.page.evaluate(() => JSON.parse(sessionStorage.getItem('examPaper')));
+    assert.equal(saved.subjects[0].sections[0].questions.length,4); assert.match(saved.subjects[0].sections[0].questions[0].text,/First question/);
+    assert.deepEqual(saved.subjects[0].sections[0].questions[0].options,['One','Two','Three','Four']); assert.deepEqual(admin.errors,[]);
+    await admin.context.close();
+    console.log('Chromium passed: mobile teacher photos/rotation/reordering/private save; teacher source exclusion; admin preview/deep link/image counts/prompt/ZIP; returned questions build an ordered exam draft.');
+  } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

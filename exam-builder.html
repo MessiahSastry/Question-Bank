@@ -11,6 +11,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.2/Sortable.min.js"></script>
 <!-- NEW: DOCX to text -->
 <script src="https://unpkg.com/mammoth/mammoth.browser.min.js"></script>
+<link rel="stylesheet" href="question-paper-uploads.css">
+<script src="question-paper-client.js" defer></script>
+<script src="question-paper-builder.js" defer></script>
 
     <style>
         :root {
@@ -232,8 +235,9 @@
                     <h3><i class="fas fa-list-ol"></i> Exam Details</h3>
                     <div class="form-group">
                         <label>Exam Name</label>
-                        <input type="text" id="exam-name-input" placeholder="e.g., FA2 / Revision Test 3"
+                        <input type="text" id="exam-name-input" list="qp-saved-exams" placeholder="e.g., FA2 / Revision Test 3"
                        spellcheck="true" autocapitalize="characters" style="text-transform: uppercase;">
+                        <datalist id="qp-saved-exams"></datalist>
                     </div>
                     <div class="form-group">
                         <label>Max Marks</label>
@@ -253,6 +257,23 @@
                         <label>Question Source</label>
                         <div id="exam-source-dropdown" class="custom-dropdown"></div>
                     </div>
+                    <section id="qp-builder-panel" class="qp-panel" hidden>
+                      <h3>Uploaded Question-Paper Images · Admin</h3>
+                      <div class="qp-grid">
+                        <div><label for="qp-builder-year">Academic Year</label><select id="qp-builder-year"></select></div>
+                        <div><label for="qp-builder-section">Section</label><select id="qp-builder-section"><option value="">All sections</option></select></div>
+                      </div>
+                      <p class="qp-muted">Select a saved exam name above. Each selected subject shows its matching papers and image counts. Set the section model below and, if needed, enter source question numbers such as 1-8, 12.</p>
+                      <button type="button" id="qp-builder-refresh" class="qp-secondary">Refresh Uploaded Papers</button>
+                      <div id="qp-builder-message" class="qp-notice" role="status" aria-live="polite" hidden></div>
+                      <div id="qp-builder-papers"></div>
+                      <div class="qp-actions"><button type="button" id="qp-builder-prepare">Prepare Dot Prompt</button></div>
+                      <div id="qp-builder-handoff" hidden>
+                        <label for="qp-builder-prompt">Prompt for your Dot</label><textarea id="qp-builder-prompt" readonly></textarea>
+                        <div class="qp-actions"><button type="button" id="qp-builder-download">Download Images + Prompt ZIP</button><button type="button" id="qp-builder-copy" class="qp-secondary">Copy Prompt & Open ChatGPT</button></div>
+                        <p class="qp-muted">Open your Dot and attach the images from the ZIP with this prompt. Return here and paste the Dot's questions, or upload its Word file below, then choose Build Exam Draft. Your section model stays in place.</p>
+                      </div>
+                    </section>
                     
                     <!-- NEW: Paste UI (hidden by default) -->
                     <div class="form-group" id="global-paste-wrap" style="display:none;">
@@ -1421,7 +1442,8 @@ function createDropdown(containerId, options, placeholder) {
 function createMultiSelectDropdown(containerId, options, placeholder, onChange) {
     const container = document.getElementById(containerId);
     if (!container) return;
-    const optionsHTML = options.map(opt => `<div><label><input type="checkbox" value="${opt}"> ${opt}</label></div>`).join('');
+    const escapeOption = value => window.QuestionPaperUploads?.esc(value) || String(value);
+    const optionsHTML = options.map(opt => `<div><label><input type="checkbox" value="${escapeOption(opt)}"> ${escapeOption(opt)}</label></div>`).join('');
     container.innerHTML = `<div class="selected-chapters-display placeholder">${placeholder}</div><div class="dropdown-options">${optionsHTML}</div>`;
     container.classList.remove('open');
 
@@ -1438,14 +1460,16 @@ function createMultiSelectDropdown(containerId, options, placeholder, onChange) 
         }
     }
 
-    container.addEventListener('click', function (e) {
+    if (container._multiClickHandler) container.removeEventListener('click', container._multiClickHandler);
+    container._multiClickHandler = function (e) {
         e.stopPropagation();
         if (e.target.closest('.selected-chapters-display')) container.classList.toggle('open');
         if (e.target.type === 'checkbox') {
             updateDisplay();
             if (onChange) onChange();
         }
-    });
+    };
+    container.addEventListener('click', container._multiClickHandler);
 
     // Always close dropdown on outside click
     document.addEventListener('click', () => { container.classList.remove('open'); });
@@ -1464,7 +1488,7 @@ function renderSubjectsSectionsArea(subjects, selectedClass) {
         subjectDiv.style = "margin-bottom:32px;padding:16px;border:1.3px solid #bcd6ef;border-radius:13px;background:#f9fbfd;";
 
         subjectDiv.innerHTML = `
-            <h3 style="color:#185496;margin-bottom:10px;font-size:1.1em;"><i class="fas fa-book"></i> ${subject}</h3>
+            <h3 style="color:#185496;margin-bottom:10px;font-size:1.1em;"><i class="fas fa-book"></i> ${window.QuestionPaperUploads?.esc(subject) || subject}</h3>
                  <div class="form-group">
                 <label>Chapters (select one or more)</label>
                 <div id="chapters-multiselect-${sIdx}" class="multi-select-dropdown custom-dropdown" data-sidx="${sIdx}">
@@ -1688,7 +1712,7 @@ document.addEventListener('DOMContentLoaded', () => {
         createDropdown('class-dropdown', config.classes, 'Select Class');
 
 // NEW: global source (Bank / Paste / Upload .docx)
-createDropdown('exam-source-dropdown', ["Question Bank","Paste","Upload .docx"], 'Question Bank');
+createDropdown('exam-source-dropdown', ["Question Bank","Paste","Upload .docx", ...(window.QuestionPaperUploads?.isAdmin(user) ? ["Uploaded Paper Images"] : [])], 'Question Bank');
 (function wireGlobalSourceUI(){
   const dd = document.getElementById('exam-source-dropdown');
 const pasteWrap = document.getElementById('global-paste-wrap');
@@ -1712,10 +1736,12 @@ function toggle() {
   const isBank  = (v === 'Question Bank');
   const isPaste = (v === 'Paste');
   const isWord  = (v === 'Upload .docx');
+  const isImages = (v === 'Uploaded Paper Images');
 
   // show paste/word areas
-  pasteWrap.style.display  = isPaste ? 'block' : 'none';
-  uploadWrap.style.display = isWord  ? 'block' : 'none';
+  pasteWrap.style.display  = (isPaste || isImages) ? 'block' : 'none';
+  uploadWrap.style.display = (isWord || isImages) ? 'block' : 'none';
+  pasteWrap.querySelector('label').textContent = isImages ? "Paste the Dot's questions here to continue" : "Paste all questions (in order)";
 
   // show shuffle controls only for Paste/.docx
   if (shuffleBlock) shuffleBlock.style.display = (isPaste || isWord) ? 'block' : 'none';
@@ -1786,6 +1812,7 @@ document.getElementById('date-input').valueAsDate = new Date();
           ?.dispatchEvent(new Event('change'));
 
         }
+        window.refreshFoundationSubjects = updateSubjectsSectionsArea;
         // Form submit
         document.getElementById('exam-setup-form').addEventListener('submit', async function(event) {
             event.preventDefault();
@@ -2108,6 +2135,12 @@ const deficits = [
   const hasPaste = pasteText.length > 0;
   const hasDocx  = !!window._globalDocxArrayBuffer;
   let effective  = sourceTypeGlobal;
+  if (effective === 'Uploaded Paper Images') {
+    if (!window.QuestionPaperBuilder?.validateForBuild()) throw new Error('Choose matching uploaded papers and complete the section model.');
+    if (hasPaste && hasDocx) throw new Error('Use either pasted Dot questions or its Word file. Clear the other source before building.');
+    effective = hasPaste ? 'Paste' : 'Upload .docx';
+    if (!hasPaste && !hasDocx) throw new Error('Prepare the Dot prompt, attach the images in your Dot, then paste its questions or upload its Word file here.');
+  }
   if (effective === 'Upload .docx' && !hasDocx && hasPaste) effective = 'Paste';
   if (effective === 'Paste' && !hasPaste && hasDocx)       effective = 'Upload .docx';
 
@@ -2139,8 +2172,8 @@ const deficits = [
   subjectsData,
   pool,
   {
-    shuffleQuestions: !!window._shuffleQuestions,
-    shuffleOptions:  !!window._shuffleOptions
+    shuffleQuestions: sourceTypeGlobal === 'Uploaded Paper Images' ? false : !!window._shuffleQuestions,
+    shuffleOptions:  sourceTypeGlobal === 'Uploaded Paper Images' ? false : !!window._shuffleOptions
   }
 );
   if (allocErrors?.length) allSectionErrors = allSectionErrors.concat(allocErrors);
@@ -2306,6 +2339,7 @@ window.location.href = 'exam-review.html';
             btn.disabled = false;
             btn.textContent = "Build Exam Draft";
         });
+        window.dispatchEvent(new CustomEvent('foundation-builder-ready', {detail: {user}}));
     });
 });
 </script>

@@ -5,6 +5,7 @@ const express = require("express");
 const cors = require("cors");
 const multer = require("multer");
 const createRouter = require("./router.cjs");
+const createQuestionPaperRouter = require("./question-papers.cjs");
 if (!admin.apps.length) admin.initializeApp();
 let app;
 exports.descriptiveReviewApi = onRequest(
@@ -30,6 +31,14 @@ exports.descriptiveReviewApi = onRequest(
       );
       app.use(express.json({ limit: "2mb" }));
       app.use(
+        "/api/v1/question-paper-uploads",
+        createQuestionPaperRouter({
+          express, multer, admin, db: admin.firestore(),
+          encryptionSecret: process.env.CAMPUS_DESCRIPTIVE_REVIEW_KEY,
+          bucketName: "stpatricks-questionbank.firebasestorage.app",
+        }),
+      );
+      app.use(
         "/api/v1/descriptive-reviews",
         createRouter({
           express,
@@ -44,3 +53,4 @@ exports.descriptiveReviewApi = onRequest(
     return app(req, res);
   },
 );
+
