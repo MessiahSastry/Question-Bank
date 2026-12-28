@@ -46,10 +46,15 @@ async function upload(h, c = context, { token = "teacher", requestId = crypto.ra
   finally { await new Promise(resolve => listener.close(resolve)); }
 }
 
-test("teachers submit images; only the exact admin can list, open or download them", async t => {
+test("teachers can open their own uploads; only the exact admin can list all uploads", async t => {
   const h = await server(t), response = await upload(h);
-  assert.equal(response.status, 201); const receipt = await response.json(); assert.equal(receipt.pageCount, 1);
-  for (const token of ["teacher", "teacher2", "otherAdmin"]) for (const url of ["/submissions", "/submissions/" + receipt.id, "/submissions/" + receipt.id + "/pages/0"]) assert.equal((await h.request(url, token)).status, 403, token + " " + url);
+  assert.equal(response.status, 201); const receipt = await response.json(); assert.equal(receipt.pageCount, 1); assert.equal(receipt.maxMarks, null);
+  for (const token of ["teacher2", "otherAdmin"]) for (const url of ["/submissions", "/submissions/" + receipt.id, "/submissions/" + receipt.id + "/pages/0"]) assert.equal((await h.request(url, token)).status, 403, token + " " + url);
+  assert.equal((await h.request('/submissions','teacher')).status,403);
+  assert.equal((await h.request('/submissions/'+receipt.id,'teacher')).status,200);
+  assert.equal((await h.request('/submissions/'+receipt.id+'/pages/0','teacher')).status,200);
+  const own = await (await h.request('/my-submissions','teacher')).json(); assert.equal(own.submissions.length,1);
+  const other = await (await h.request('/my-submissions','teacher2')).json(); assert.equal(other.submissions.length,0);
   const list = await (await h.request("/submissions?year=2026-27&classId=c6&examId=fa3&subject=Biology")).json();
   assert.equal(list.submissions.length, 1); assert.equal(list.submissions[0].context.examName, "FA3"); assert.equal(list.submissions[0].pageCount, 1);
   assert.ok(!JSON.stringify(list).includes("question-paper-uploads/v1"));
@@ -78,6 +83,72 @@ test("a retry is idempotent; the same request cannot be reused for changed image
   const retry = await upload(h, context, { requestId }); assert.equal(retry.status, 200); assert.equal((await retry.json()).id, first.id); assert.equal(h.objects.size, 1);
   assert.equal((await upload(h, { ...context, subject: "English 1" }, { requestId })).status, 409);
   assert.equal((await upload(h, context, { requestId, token: "teacher2" })).status, 409);
+});
+test("Max Marks survive saving, listing, opening and retries without duplicating the paper", async t => {
+  const h = await server(t), requestId = crypto.randomUUID(), c = { ...context, maxMarks: 20 };
+  const first = await upload(h, c, { requestId }); assert.equal(first.status, 201);
+  const receipt = await first.json(); assert.equal(receipt.maxMarks, 20);
+  const list = await (await h.request('/submissions')).json(); assert.equal(list.submissions[0].maxMarks, 20);
+  const saved = await (await h.request('/submissions/' + receipt.id)).json(); assert.equal(saved.maxMarks, 20);
+  const retry = await upload(h, c, { requestId }); assert.equal(retry.status, 200); assert.equal((await retry.json()).maxMarks, 20);
+  assert.equal((await upload(h, { ...c, maxMarks: 40 }, { requestId })).status, 409);
+  assert.equal(h.objects.size, 1);
+});
+test("invalid Max Marks are rejected before any image is stored", async t => {
+  const h = await server(t);
+  for (const maxMarks of [0, -1, 1.5, 'abc', 'Infinity', ' ', true, [], {}]) {
+    const response = await upload(h, { ...context, maxMarks }); assert.equal(response.status, 400, JSON.stringify(maxMarks));
+    assert.match((await response.json()).error, /Max Marks/);
+  }
+  assert.equal(h.objects.size, 0);
+});
+async function append(h, id, {token='teacher',revision=1,operationId=crypto.randomUUID(),pages=[PNG]}={}) {
+  const form=new FormData(); form.append('revision',revision); form.append('operationId',operationId);
+  pages.forEach((bytes,i)=>form.append('pages',new Blob([bytes],{type:'image/png'}),'added_'+i+'.png'));
+  return h.request('/submissions/'+id+'/pages',token,{method:'POST',body:form});
+}
+const remove = (h,id,body,token='teacher',whole=false) => h.request('/submissions/'+id+(whole?'':'/pages'),token,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+test("owned uploads support appending and both delete modes with revision and retry checks", async t => {
+  const h=await server(t), first=Buffer.concat([PNG,Buffer.from('first')]), second=Buffer.concat([PNG,Buffer.from('second')]), third=Buffer.concat([PNG,Buffer.from('third')]);
+  const created=await (await upload(h,{...context,maxMarks:20},{pages:[first,second]})).json(), id=created.id, operationId=crypto.randomUUID();
+  const added=await append(h,id,{operationId,pages:[third]}); assert.equal(added.status,200);
+  const addedReceipt=await added.json(); assert.equal(addedReceipt.pageCount,3); assert.equal(addedReceipt.revision,2); assert.equal(addedReceipt.maxMarks,20);
+  assert.equal((await append(h,id,{operationId,pages:[third]})).status,200); assert.equal(h.objects.size,3);
+  assert.equal((await append(h,id,{operationId,pages:[first]})).status,409);
+  assert.equal((await append(h,id)).status,409); assert.equal(h.objects.size,3);
+  assert.equal((await h.request('/submissions/'+id+'/pages/0?revision=1','teacher')).status,409);
+  const imageOperation=crypto.randomUUID(), body={revision:2,operationId:imageOperation,pages:[1]};
+  const removed=await remove(h,id,body); assert.equal(removed.status,200); const remaining=await removed.json();
+  assert.equal(remaining.revision,3); assert.equal(remaining.pageCount,2); assert.equal(remaining.maxMarks,20); assert.equal(h.objects.size,2);
+  const last=await h.request('/submissions/'+id+'/pages/1?revision=3','teacher'); assert.deepEqual(Buffer.from(await last.arrayBuffer()),third);
+  assert.equal((await remove(h,id,body)).status,200); assert.equal(h.objects.size,2);
+  assert.equal((await remove(h,id,{revision:2,operationId:crypto.randomUUID(),pages:[0]})).status,409);
+  const deleteBody={revision:3,operationId:crypto.randomUUID()};
+  const deleted=await remove(h,id,deleteBody,'teacher',true); assert.equal(deleted.status,200); assert.equal((await deleted.json()).deleted,true); assert.equal(h.objects.size,0);
+  assert.equal((await remove(h,id,deleteBody,'teacher',true)).status,200);
+  assert.equal((await h.request('/submissions/'+id,'teacher')).status,404);
+  assert.equal((await (await h.request('/my-submissions','teacher')).json()).submissions.length,0);
+  assert.equal((await (await h.request('/submissions')).json()).submissions.length,0);
+});
+test("teachers cannot read, append to or delete another teacher's paper", async t => {
+  const h=await server(t), created=await (await upload(h)).json(), id=created.id;
+  const second=await (await upload(h,context,{token:'teacher2'})).json();
+  const own=await (await h.request('/my-submissions','teacher2')).json(); assert.deepEqual(own.submissions.map(r=>r.id),[second.id]);
+  for(const token of ['teacher2','otherAdmin']) {
+    assert.equal((await append(h,id,{token})).status,403);
+    assert.equal((await remove(h,id,{revision:1,operationId:crypto.randomUUID(),pages:[0]},token)).status,403);
+    assert.equal((await remove(h,id,{revision:1,operationId:crypto.randomUUID()},token,true)).status,403);
+  }
+  assert.equal(h.objects.size,2);
+  assert.equal((await remove(h,id,{revision:1,operationId:crypto.randomUUID()},'admin',true)).status,200);
+});
+test("saved image limits, selection validation and last-image deletion are enforced", async t => {
+  const h=await server(t), created=await (await upload(h,context,{pages:Array(30).fill(PNG)})).json(), id=created.id;
+  assert.equal((await append(h,id)).status,400); assert.equal(h.objects.size,30);
+  for(const pages of [[],[-1],[0,0],[1.5],['0'],null]) assert.equal((await remove(h,id,{revision:1,operationId:crypto.randomUUID(),pages})).status,400);
+  assert.equal((await remove(h,id,{revision:1,operationId:crypto.randomUUID(),pages:[30]})).status,409);
+  const removed=await remove(h,id,{revision:1,operationId:crypto.randomUUID(),pages:Array.from({length:30},(_,i)=>i)});
+  assert.equal(removed.status,200); const result=await removed.json(); assert.equal(result.deleted,true); assert.equal(result.pageCount,0); assert.equal(h.objects.size,0);
 });
 test("partial storage failures are cleaned up, and Firebase raw multipart bodies work", async t => {
   const h = await server(t); h.failOnNextSecondSave();
@@ -167,3 +238,4 @@ test("teacher builder has no uploaded source and makes no private listing reques
   const { w, calls } = await builder(t, "teacher@stpatricksschool.com"); assert.doesNotMatch(w.document.getElementById("exam-source-dropdown").textContent, /Uploaded Paper Images/);
   assert.equal(w.document.getElementById("qp-builder-panel").hidden, true); assert.equal(calls.length, 0);
 });
+

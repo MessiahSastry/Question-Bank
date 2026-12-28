@@ -57,7 +57,7 @@
       const prefix = String(i + 1).padStart(2, "0") + "_" + safeName(paper.context.subject);
       for (let page = 0; page < paper.pageCount; page++) {
         progress("Preparing " + paper.context.subject + ": image " + (page + 1) + " of " + paper.pageCount);
-        const blob = await request(user, "/submissions/" + encodeURIComponent(paper.id) + "/pages/" + page, { binary: true });
+        const blob = await request(user, "/submissions/" + encodeURIComponent(paper.id) + "/pages/" + page + query({ revision: paper.revision }), { binary: true });
         total += blob.size;
         if (total > 96 * 1024 * 1024) throw Error("This packet is large. Prepare one subject at a time.");
         const extension = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" })[blob.type];
@@ -81,7 +81,7 @@
     dialog.addEventListener("close", () => { cancelled = true; urls.forEach(url => URL.revokeObjectURL(url)); dialog.remove(); }, { once: true });
     try {
       for (let i = 0; i < paper.pageCount; i++) {
-        const blob = await request(user, "/submissions/" + encodeURIComponent(paper.id) + "/pages/" + i, { binary: true });
+        const blob = await request(user, "/submissions/" + encodeURIComponent(paper.id) + "/pages/" + i + query({ revision: paper.revision }), { binary: true });
         if (cancelled) return;
         const url = URL.createObjectURL(blob); urls.push(url);
         const figure = document.createElement("figure"), image = document.createElement("img"), caption = document.createElement("figcaption");
@@ -297,4 +297,5 @@
     else modernDropdowns();
   }
 })(typeof window === "undefined" ? globalThis : window);
+
 
