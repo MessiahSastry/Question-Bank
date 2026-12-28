@@ -52,7 +52,7 @@
       const row = document.createElement("div"); row.className = "qp-paper-choice";
       const label = document.createElement("label"); label.htmlFor = "qp-paper-" + i; label.textContent = subject;
       const select = document.createElement("select"); select.id = label.htmlFor;
-      options(select, matches.map(p => ({ id: p.id, name: p.context.subject + " — " + p.pageCount + " images · " + p.teacherName + " · " + p.context.sectionName + " · " + Q.date(p.createdAt) })), matches.length ? "Select uploaded paper" : "No matching uploaded paper", id);
+      options(select, matches.map(p => ({ id: p.id, name: p.context.subject + " — " + p.pageCount + " images" + (p.maxMarks != null ? " · " + p.maxMarks + " marks" : "") + " · " + p.teacherName + " · " + p.context.sectionName + " · " + Q.date(p.createdAt) })), matches.length ? "Select uploaded paper" : "No matching uploaded paper", id);
       select.onchange = () => { S.selections.set(subject, select.value); invalidate(); preview.disabled = !select.value; };
       const preview = document.createElement("button"); preview.type = "button"; preview.textContent = "Preview Images"; preview.className = "qp-secondary"; preview.disabled = !id;
       preview.onclick = () => { const paper = S.papers.find(p => p.id === select.value); if (paper) Q.preview(S.user, paper); };
@@ -160,6 +160,7 @@
         $("class-dropdown").querySelector(".selected-option").textContent = S.prefill.context.className;
         $("class-dropdown").dispatchEvent(new Event("change"));
         $("exam-name-input").value = S.prefill.context.examName;
+        if (!$("max-marks-input").value && Number.isSafeInteger(S.prefill.maxMarks) && S.prefill.maxMarks > 0) $("max-marks-input").value = S.prefill.maxMarks;
         options($("qp-builder-section"), S.prefill.context.sectionId ? [{ id: S.prefill.context.sectionId, name: S.prefill.context.sectionName }] : [], "All sections", S.prefill.context.sectionId);
         $("exam-source-dropdown").dataset.value = SOURCE; $("exam-source-dropdown").querySelector(".selected-option").textContent = SOURCE;
         $("exam-source-dropdown").dispatchEvent(new Event("change"));
@@ -167,3 +168,4 @@
     } catch (error) { notice(error.message, true); }
   });
 })();
+
