@@ -107,6 +107,18 @@ async function main() {
     assert.doesNotMatch(await teacher.page.locator('body').innerText(),/Messiah|admin|submitted question papers/i);
     assert.equal(await teacher.page.locator('.qp-page-tile').count(), 0); assert.deepEqual(teacher.errors, []);
     await teacher.page.getByRole('heading',{name:'My Uploads',exact:true}).waitFor();
+    // Viewing saved pages is read-only and uses the authenticated, revision-pinned image route.
+    assert.equal(await teacher.page.locator('#qp-my-submissions [data-action="download"]').count(),0);
+    assert.equal(await teacher.page.getByRole('link',{name:'Use in Foundation Exam Builder'}).count(),0);
+    const beforePreview = teacher.calls.length;
+    await teacher.page.getByRole('button',{name:'View',exact:true}).click();
+    await teacher.page.waitForFunction(()=>document.querySelectorAll('.qp-preview-images img').length===2);
+    assert.equal(await teacher.page.locator('.qp-preview-dialog h2').innerText(),'Biology — 2 images');
+    assert.deepEqual(await teacher.page.locator('.qp-preview-images figcaption').allTextContents(),['Image 1','Image 2']);
+    await teacher.page.locator('.qp-preview-dialog').getByRole('button',{name:'Close',exact:true}).click();
+    await teacher.page.locator('.qp-preview-dialog').waitFor({state:'detached'});
+    assert.ok(teacher.calls.slice(beforePreview).filter(call=>call.startsWith('GET ')&&call.includes('/submissions/qp_saved/pages/')).length===2);
+    assert.ok(!teacher.calls.slice(beforePreview).some(call=>/^(POST|DELETE|PATCH) /.test(call)));
     await teacher.page.locator('#qp-my-submissions [data-action="add"]').click();
     await teacher.page.waitForFunction(()=>!document.getElementById('qp-add-choose').disabled);
     await teacher.page.setInputFiles('#qp-add-files',{name:'missing.png',mimeType:'image/png',buffer:PNG});
