@@ -22,6 +22,11 @@ async function main() {
       const page = await context.newPage(), errors = [], calls = [], submittedContexts = [], records = new Map(email===ADMIN ? [[paper.id,structuredClone(paper)]] : []);
       page.on("pageerror", error => errors.push(error.message));
       await page.addInitScript(() => { localStorage.setItem("sp_selectedYear", "2026-27"); localStorage.setItem("sp_selectedClassId", "c6"); localStorage.setItem("sp_selectedSectionId", "a"); window.open = url => { window.__opened = url; return null; }; });
+      // This suite tests upload/builder behaviour after the separate screen-lock gate.
+      await page.route("**/question-bank-screen-lock.js*", route => route.fulfill({
+        contentType: "application/javascript",
+        body: "window.QBScreenLock = { ensure: async () => true, clear() {} };"
+      }));
       await page.route("https://www.gstatic.com/firebasejs/**", route => {
         const source = 'window.firebase = {initializeApp(){},auth:()=>({onAuthStateChanged(fn){setTimeout(()=>fn({uid:"fixture",email:' + JSON.stringify(email) + ',getIdToken:async()=>"fixture-token"}),0)}}),firestore:()=>({collection(){return this},where(){return this},get:async()=>({forEach(){}})})};';
         return route.fulfill({ contentType: "application/javascript", body: source });
