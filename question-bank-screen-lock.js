@@ -158,6 +158,10 @@
       // verifying the Firebase school session. Never infer it from local data.
       const s = await request(user, { action: "status" });
       if (s.screenLockExempt === true) { release(user); return; }
+      if (s.freshLoginRequired) {
+        message("Your school administrator reset this account’s Question Bank screen lock. Sign out, then sign in once to set it up again.");
+        return;
+      }
       if (!root.isSecureContext || !root.PublicKeyCredential || !navigator.credentials?.get || !navigator.credentials?.create) {
         message("Screen lock is unavailable here. Open this page in Chrome or Safari on a device with a screen lock.");
         button("Try again", () => flow(user)); return;

@@ -27,6 +27,37 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
   const signingKey = crypto.createHash("sha256").update("qb-screen-session-v1\0" + secret).digest();
   const records = db.collection("campusQuestionBankPasskeysV1");
   const challenges = db.collection("campusQuestionBankChallengesV1");
+  // A reset changes this account's version, invalidating previously issued
+  // receipts and challenges even if a browser still has a copy.
+  const resets = db.collection("campusQuestionBankScreenLockResetsV1");
+  const resetRef = uid => resets.doc(hash(uid));
+  const versionOf = (snap, uid) => {
+    if (!snap.exists) return 0;
+    const r = snap.data();
+    if (r.uid !== uid || !Number.isSafeInteger(r.version) || r.version < 1)
+      throw error(503, "storage_unavailable", "Screen-lock reset state could not be verified.");
+    return r.version;
+  };
+  const needsFreshLogin = (user, version) => !!version &&
+    (!Number.isSafeInteger(user.auth_time) || user.auth_time <= Math.floor(version / 1000));
+  const recentAdmin = user => Number.isSafeInteger(user.auth_time) &&
+    user.auth_time <= Math.floor(Date.now() / 1000) &&
+    Math.floor(Date.now() / 1000) - user.auth_time <= 900;
+  async function resetTarget(b) {
+    const email = String(b.email || "").trim().toLowerCase();
+    if (email.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@stpatricksschool\.com$/.test(email))
+      throw error(400, "email", "Enter an exact St. Patrick’s School email.");
+    let account;
+    try { account = await admin.auth().getUserByEmail(email); }
+    catch (e) {
+      if (e.code === "auth/user-not-found") throw error(404, "not_found", "No school account found for that email.");
+      throw error(503, "unavailable", "Could not look up the school account.");
+    }
+    if (!account || account.disabled || String(account.email || "").toLowerCase() !== email)
+      throw error(404, "not_found", "No active school account found for that email.");
+    if (isInCharge(account)) throw error(400, "admin_account", "The administrator account cannot be reset here.");
+    return { uid: account.uid, email, name: account.displayName || "" };
+  }
   const recordId = (uid, origin) => hash(uid + "\0" + origin);
   const challengeRef = (uid, origin, kind) => challenges.doc(hash(uid + "\0" + origin + "\0" + kind));
   const pack = (id, obj) => ({ sealed: box.seal(Buffer.from(JSON.stringify(obj)), id).toString("base64") });
@@ -35,17 +66,17 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
     catch { throw error(503, "storage_unavailable", "Screen-lock storage could not be verified."); }
   };
   const mac = payload => crypto.createHmac("sha256", signingKey).update(payload).digest("base64url");
-  const issue = (uid, origin) => {
-    const payload = Buffer.from(JSON.stringify({ uid, origin, exp: Date.now() + SESSION_MS, nonce: random() })).toString("base64url");
+  const issue = (uid, origin, version) => {
+    const payload = Buffer.from(JSON.stringify({ uid, origin, version, exp: Date.now() + SESSION_MS, nonce: random() })).toString("base64url");
     return { session: payload + "." + mac(payload), expiresIn: SESSION_MS };
   };
-  const sessionValid = (token, uid, origin) => {
+  const sessionValid = (token, uid, origin, version) => {
     if (typeof token !== "string" || token.length > 1500) return false;
     const parts = token.split(".");
     if (parts.length !== 2 || !equal(mac(parts[0]), parts[1])) return false;
     try {
       const v = JSON.parse(Buffer.from(parts[0], "base64url").toString());
-      return v.uid === uid && v.origin === origin && Number.isSafeInteger(v.exp) && v.exp > Date.now();
+      return v.uid === uid && v.origin === origin && (v.version || 0) === version && Number.isSafeInteger(v.exp) && v.exp > Date.now();
     } catch { return false; }
   };
   router.use((req, res, next) => {
@@ -70,17 +101,42 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
     Promise.resolve().then(async () => {
       const user = req.schoolUser, uid = user.uid, origin = req.schoolOrigin, rpID = new URL(origin).hostname;
       const b = req.body || {}, action = b.action, id = recordId(uid, origin), ref = records.doc(id);
-      if (action === "session") return res.json({ valid: sessionValid(b.session, uid, origin) });
+      if (action === "admin-reset-lookup" || action === "admin-reset-confirm") {
+        if (!isInCharge(user)) throw error(403, "admin_required", "School administrator access is required.");
+        const target = await resetTarget(b);
+        if (target.uid === uid) throw error(400, "admin_account", "This account cannot be reset here.");
+        if (action === "admin-reset-lookup") return res.json({ target, recentSignIn: recentAdmin(user) });
+        if (!recentAdmin(user)) throw error(401, "recent_login_required", "Sign in again as administrator before confirming a reset.");
+        if (b.confirmUid !== target.uid || String(b.confirmEmail || "").toLowerCase() !== target.email)
+          throw error(400, "confirmation", "Confirm the exact school account first.");
+        await db.runTransaction(async tx => {
+          const rr = resetRef(target.uid);
+          const previous = versionOf(await tx.get(rr), target.uid);
+          const version = Math.max(Date.now(), previous + 1);
+          for (const o of ORIGINS) {
+            tx.delete(records.doc(recordId(target.uid, o)));
+            tx.delete(challengeRef(target.uid, o, "register"));
+            tx.delete(challengeRef(target.uid, o, "auth"));
+          }
+          tx.set(rr, { uid: target.uid, version, resetBy: uid, resetAt: Date.now() });
+        });
+        return res.json({ reset: true, email: target.email });
+      }
+      const version = versionOf(await resetRef(uid).get(), uid);
+      const freshLoginRequired = needsFreshLogin(user, version);
+      if (action === "session") return res.json({ valid: !freshLoginRequired && sessionValid(b.session, uid, origin, version) });
       const snap = await ref.get();
       const record = snap.exists ? unpack(id, snap.data()) : { uid, origin, credentials: [] };
       if (record.uid !== uid || record.origin !== origin) throw error(503, "storage_unavailable", "Invalid screen-lock record.");
       // recentPassword is a compatibility flag for cached older clients. No
       // password reauthentication is requested for an already valid school session.
-      if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: true, screenLockExempt: isInCharge(user) });
+      if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: true,
+        screenLockExempt: isInCharge(user), freshLoginRequired });
+      if (freshLoginRequired) throw error(401, "fresh_login_required", "Sign in again to set up a new Question Bank screen lock.");
       const registration = action === "register-start" || action === "register-finish";
       const authentication = action === "auth-start" || action === "auth-finish";
       if (!registration && !authentication) throw error(400, "action", "Unknown screen-lock action.");
-      if (registration && record.credentials.length && !sessionValid(b.session, uid, origin))
+      if (registration && record.credentials.length && !sessionValid(b.session, uid, origin, version))
         throw error(409, "screen_lock_required", "Verify your existing screen lock before adding another device.");
       if (registration && record.credentials.length >= 8) throw error(409, "limit", "Please ask the administrator to reset your screen-lock devices.");
       if (authentication && !record.credentials.length) throw error(404, "not_registered", "Set up screen lock first.");
@@ -99,7 +155,7 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
           allowCredentials: record.credentials.map(c => ({ id: c.id, transports: c.transports || ["internal"] })),
         });
         const nonce = random();
-        await chRef.set(pack(chRef.id, { uid, origin, kind, nonce, challenge: options.challenge, exp: Date.now() + CHALLENGE_MS }));
+        await chRef.set(pack(chRef.id, { uid, origin, kind, version, nonce, challenge: options.challenge, exp: Date.now() + CHALLENGE_MS }));
         return res.json({ options, nonce });
       }
       if (!valid(b.nonce) || !b.response || typeof b.response !== "object") throw error(400, "invalid", "Invalid verification response.");
@@ -107,7 +163,7 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         const s = await tx.get(chRef);
         if (!s.exists) throw error(409, "challenge", "Verification expired. Try again.");
         const c = unpack(chRef.id, s.data());
-        if (c.uid !== uid || c.origin !== origin || c.kind !== kind || c.exp <= Date.now() || !equal(c.nonce, b.nonce))
+        if (c.uid !== uid || c.origin !== origin || c.kind !== kind || (c.version || 0) !== version || c.exp <= Date.now() || !equal(c.nonce, b.nonce))
           throw error(409, "challenge", "Verification expired. Try again.");
         tx.delete(chRef);
         return c;
@@ -132,13 +188,15 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         }
       } catch { throw error(400, "verification_failed", "Screen-lock verification was not completed."); }
       await db.runTransaction(async tx => {
+        const currentVersion = versionOf(await tx.get(resetRef(uid)), uid);
+        if (currentVersion !== version) throw error(409, "retry", "Screen lock changed. Sign in again and retry.");
         const s = await tx.get(ref);
         const latest = s.exists ? unpack(id, s.data()) : { uid, origin, credentials: [] };
         if (latest.uid !== uid || latest.origin !== origin) throw error(503, "storage_unavailable", "Invalid screen-lock record.");
         if (registration) {
           // An existing account may add a device only after a previously
           // registered screen lock has been verified, even if two starts raced.
-          if (latest.credentials.length && !sessionValid(b.session, uid, origin))
+          if (latest.credentials.length && !sessionValid(b.session, uid, origin, currentVersion))
             throw error(409, "screen_lock_required", "Verify your existing screen lock before adding another device.");
           const c = verified.registrationInfo.credential;
           if (latest.credentials.length >= 8 || latest.credentials.some(x => x.id === c.id))
@@ -154,7 +212,7 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         }
         tx.set(ref, pack(id, latest));
       });
-      return res.json(issue(uid, origin));
+      return res.json(issue(uid, origin, version));
     }).catch(next);
   });
   router.use((err, _req, res, _next) => {
