@@ -182,7 +182,7 @@
     .logout-btn { background: #d9534f; color: white; }
     .close-btn { background: #6c757d; color: white; }
   </style>
-<script src="question-bank-screen-lock.js?v=20261231-email-link"></script>
+<script src="question-bank-screen-lock.js?v=20261231-direct-access"></script>
 </head>
 <body>
   <!-- Splash screen -->
@@ -250,7 +250,8 @@
         <button type="submit">Verify administrator sign-in</button>
       </form>
       <button id="lock-reset-confirm" type="button">Confirm reset for this account</button>
-      <button id="lock-email-fallback" type="button" disabled>Enable email-link fallback</button>
+      <button id="lock-direct-access" type="button" disabled>Enable direct access</button>
+      <p>Direct access skips screen lock for this account only. School sign-in is still required.</p>
     </div>
     <p id="lock-reset-status" role="status" aria-live="polite"></p>
     <button id="lock-reset-close" type="button">Close</button>
@@ -289,10 +290,10 @@
     const resetReauth = document.getElementById("lock-reset-reauth");
     const resetPassword = document.getElementById("lock-reset-password");
     const resetConfirm = document.getElementById("lock-reset-confirm");
-    const emailFallbackBtn = document.getElementById("lock-email-fallback");
-    let emailFallbackEnabled = false;
-    function renderEmailFallback() {
-      emailFallbackBtn.textContent = emailFallbackEnabled ? "Disable email-link fallback" : "Enable email-link fallback";
+    const directBtn = document.getElementById("lock-direct-access");
+    let directEnabled = false;
+    function renderDirect() {
+      directBtn.textContent = directEnabled ? "Remove direct access" : "Enable direct access";
     }
     const resetAPI = "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/question-bank-screen-lock";
     let selectedReset = null;
@@ -309,15 +310,14 @@
     function clearReset() {
       selectedReset = null; resetReview.hidden = true; resetReauth.hidden = true;
       resetPassword.value = ""; resetStatus.textContent = ""; resetEmail.value = "";
-      resetConfirm.disabled = false; emailFallbackBtn.disabled = true;
-      emailFallbackEnabled = false; renderEmailFallback();
+      resetConfirm.disabled = false; directBtn.disabled = true; directEnabled = false; renderDirect();
     }
     resetOpen.onclick = () => { clearReset(); resetDialog.showModal(); resetEmail.focus(); };
     document.getElementById("lock-reset-close").onclick = () => resetDialog.close();
     resetDialog.addEventListener("close", clearReset);
     resetEmail.addEventListener("input", () => {
       selectedReset = null; resetReview.hidden = true; resetReauth.hidden = true; resetPassword.value = ""; resetStatus.textContent = "";
-      emailFallbackBtn.disabled = true;
+      directBtn.disabled = true;
     });
     document.getElementById("lock-reset-lookup").onsubmit = async e => {
       e.preventDefault();
@@ -330,8 +330,7 @@
         resetTarget.textContent = [result.target.name, result.target.email].filter(Boolean).join(" · ");
         resetReview.hidden = false; resetReauth.hidden = result.recentSignIn;
         resetConfirm.disabled = !result.recentSignIn;
-        emailFallbackEnabled = result.emailFallbackEnabled === true; renderEmailFallback();
-        emailFallbackBtn.disabled = !result.recentSignIn;
+        directEnabled = result.directAccessEnabled === true; renderDirect(); directBtn.disabled = !result.recentSignIn;
         resetStatus.textContent = result.recentSignIn ? "Check the email before confirming." : "Verify your administrator sign-in to continue.";
       } catch (err) { resetStatus.textContent = err.message; }
     };
@@ -343,7 +342,7 @@
       try {
         await user.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(user.email, password));
         await user.getIdToken(true);
-        resetReauth.hidden = true; resetConfirm.disabled = false; emailFallbackBtn.disabled = false;
+        resetReauth.hidden = true; resetConfirm.disabled = false; directBtn.disabled = false;
         resetStatus.textContent = "Administrator verified. Check the teacher email and confirm.";
       } catch { resetStatus.textContent = "Administrator sign-in could not be verified. Try again."; }
     };
@@ -361,22 +360,22 @@
         resetConfirm.disabled = err.code === "recent_login_required";
       }
     };
-    emailFallbackBtn.onclick = async () => {
+    directBtn.onclick = async () => {
       if (!selectedReset) return;
-      const target = selectedReset, enable = !emailFallbackEnabled;
-      if (!window.confirm((enable ? "Enable" : "Disable") + " email-link fallback for " + target.email + "?")) return;
-      emailFallbackBtn.disabled = true;
+      const target = selectedReset, enable = !directEnabled;
+      if (!window.confirm((enable ? "Allow direct access without screen lock for " : "Remove direct access for ") + target.email + "?")) return;
+      directBtn.disabled = true;
       try {
-        await lockRequest({ action: enable ? "admin-email-link-enable" : "admin-email-link-disable",
+        await lockRequest({ action: enable ? "admin-direct-access-enable" : "admin-direct-access-disable",
           email: target.email, confirmEmail: target.email, confirmUid: target.uid });
-        emailFallbackEnabled = enable; renderEmailFallback();
-        resetStatus.textContent = (enable ? "Email-link fallback enabled for " : "Email-link fallback disabled for ") + target.email + ".";
+        directEnabled = enable; renderDirect();
+        resetStatus.textContent = (enable ? "Direct access enabled for " : "Direct access removed for ") + target.email + ".";
       } catch (err) {
         if (err.code === "recent_admin_required") {
           resetReauth.hidden = false; resetConfirm.disabled = true;
           resetStatus.textContent = "Verify your administrator sign-in to continue.";
         } else resetStatus.textContent = err.message;
-      } finally { if (resetReauth.hidden) emailFallbackBtn.disabled = false; }
+      } finally { if (resetReauth.hidden) directBtn.disabled = false; }
     };
     let currentUser = null;
 
@@ -386,7 +385,7 @@
         currentUser = user;
         // Visibility is a convenience only. The service independently authorizes every reset.
         lockRequest({ action: "status" }).then(s => {
-          if (auth.currentUser?.uid === user.uid && s.screenLockExempt === true) {
+          if (auth.currentUser?.uid === user.uid && s.isSchoolAdmin === true) {
             resetOpen.hidden = false; resetOpen.style.display = "";
           }
         }).catch(() => {});
