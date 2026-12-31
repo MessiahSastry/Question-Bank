@@ -4,8 +4,8 @@ const {JSDOM}=require("jsdom");
 const source=fs.readFileSync(require("node:path").join(__dirname,"../question-bank-screen-lock.js"),"utf8");
 const tick=()=>new Promise(r=>setTimeout(r,10));
 async function until(fn) { for(let i=0;i<100;i++){if(fn())return;await tick();}throw Error("UI timed out"); }
-function page({registered=false,recent=true,cancel=false,receipt=null}={}) {
-  const d=new JSDOM("<!doctype html><html><head></head><body><main>Question Bank</main></body></html>",{url:"https://messiahsastry.github.io/Question-Bank/bank.html",runScripts:"outside-only",pretendToBeVisual:true});
+function page({registered=false,recent=true,cancel=false,receipt=null,external=false}={}) {
+  const d=new JSDOM("<!doctype html><html><head></head><body><main>Question Bank</main></body></html>",{url:"https://messiahsastry.github.io/Question-Bank/bank.html",referrer:external?"https://example.org/":"https://messiahsastry.github.io/Question-Bank/questionbank-dashboard.html",runScripts:"outside-only",pretendToBeVisual:true});
   const w=d.window;Object.defineProperty(w,"isSecureContext",{value:true});
   w.PublicKeyCredential=function(){};
   const calls=[];
@@ -42,6 +42,7 @@ test("first setup, returning prompt, cancelled lock, and same-tab navigation",as
   await until(()=>!p.w.document.querySelector("#sp-qb-action")?.hidden);
   assert.ok(p.w.document.documentElement.classList.contains("sp-qb-pending"));p.w.QBScreenLock.clear();assert.equal(await promise,false);p.d.window.close();
   p=page({registered:true,receipt});promise=p.w.QBScreenLock.ensure(p.user);assert.equal(await promise,true);assert.ok(p.calls.includes("session"));assert.ok(!p.calls.includes("get"));p.d.window.close();
+  p=page({registered:true,receipt,external:true});promise=p.w.QBScreenLock.ensure(p.user);assert.equal(await promise,true);assert.ok(p.calls.includes("get"));assert.ok(!p.calls.includes("session"));p.d.window.close();
 });
 test("existing login must reauthenticate before enrolling a new device",async()=>{
   const p=page({recent:false}),promise=p.w.QBScreenLock.ensure(p.user);
