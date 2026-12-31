@@ -36,7 +36,9 @@ exports.descriptiveReviewApi = onRequest(
         app.use(
           "/api/v1/question-bank-screen-lock",
           createScreenLockRouter({ express, admin, db: admin.firestore(),
-            secret: process.env.CAMPUS_DESCRIPTIVE_REVIEW_KEY, sealBox }),
+            secret: process.env.CAMPUS_DESCRIPTIVE_REVIEW_KEY, sealBox,
+            // Public Firebase Web API key used only for one-time link exchange.
+            firebaseApiKey: "AIzaSyAszVhWXUUOYLQ7VimKmPKf1yEu_CI9RCE" }),
         );
       } else {
         app.use("/api/v1/question-bank-screen-lock", (_req, res) =>
