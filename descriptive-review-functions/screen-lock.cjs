@@ -17,7 +17,7 @@ const equal = (a, b) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 const error = (status, code, message) => Object.assign(new Error(message), { status, code });
-const SESSION_MS = 8 * 60 * 60 * 1000, CHALLENGE_MS = 90 * 1000, RECENT_SECONDS = 600;
+const SESSION_MS = 8 * 60 * 60 * 1000, CHALLENGE_MS = 90 * 1000;
 
 module.exports = function screenLockRouter({ express, admin, db, secret, sealBox }) {
   const router = express.Router();
@@ -47,8 +47,6 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       return v.uid === uid && v.origin === origin && Number.isSafeInteger(v.exp) && v.exp > Date.now();
     } catch { return false; }
   };
-  const recentPassword = user => user.firebase?.sign_in_provider === "password" &&
-    Number.isFinite(user.auth_time) && Date.now() / 1000 - user.auth_time <= RECENT_SECONDS;
   router.use((req, res, next) => {
     res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
     Promise.resolve().then(async () => {
@@ -75,11 +73,14 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       const snap = await ref.get();
       const record = snap.exists ? unpack(id, snap.data()) : { uid, origin, credentials: [] };
       if (record.uid !== uid || record.origin !== origin) throw error(503, "storage_unavailable", "Invalid screen-lock record.");
-      if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: recentPassword(user) });
+      // recentPassword is a compatibility flag for cached older clients. No
+      // password reauthentication is requested for an already valid school session.
+      if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: true });
       const registration = action === "register-start" || action === "register-finish";
       const authentication = action === "auth-start" || action === "auth-finish";
       if (!registration && !authentication) throw error(400, "action", "Unknown screen-lock action.");
-      if (registration && !recentPassword(user)) throw error(409, "reauth_required", "Confirm your school password to set up screen lock.");
+      if (registration && record.credentials.length && !sessionValid(b.session, uid, origin))
+        throw error(409, "screen_lock_required", "Verify your existing screen lock before adding another device.");
       if (registration && record.credentials.length >= 8) throw error(409, "limit", "Please ask the administrator to reset your screen-lock devices.");
       if (authentication && !record.credentials.length) throw error(404, "not_registered", "Set up screen lock first.");
       const kind = registration ? "register" : "auth", chRef = challengeRef(uid, origin, kind);
@@ -134,6 +135,10 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         const latest = s.exists ? unpack(id, s.data()) : { uid, origin, credentials: [] };
         if (latest.uid !== uid || latest.origin !== origin) throw error(503, "storage_unavailable", "Invalid screen-lock record.");
         if (registration) {
+          // An existing account may add a device only after a previously
+          // registered screen lock has been verified, even if two starts raced.
+          if (latest.credentials.length && !sessionValid(b.session, uid, origin))
+            throw error(409, "screen_lock_required", "Verify your existing screen lock before adding another device.");
           const c = verified.registrationInfo.credential;
           if (latest.credentials.length >= 8 || latest.credentials.some(x => x.id === c.id))
             throw error(409, "duplicate", "This screen lock is already registered.");
