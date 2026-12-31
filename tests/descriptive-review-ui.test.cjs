@@ -319,6 +319,8 @@ require("node:test")(
         else throw Error("Unhandled UI request " + p);
         return Response.json(value);
       };
+      // This test exercises the review UI after the separate screen-lock gate.
+      w.QBScreenLock = { ensure: async () => true, clear() {} };
       w.eval(fs.readFileSync(root + "/descriptive-review.js", "utf8"));
       w.document.dispatchEvent(
         new w.Event("DOMContentLoaded", { bubbles: true }),

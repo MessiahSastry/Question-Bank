@@ -312,6 +312,7 @@
   };
   window.addEventListener("beforeunload", event => { if (S.pages.length || S.busy || S.editor?.extra.length || S.editor?.busy) { event.preventDefault(); event.returnValue = ""; } });
   firebase.auth().onAuthStateChanged(async user => {
+    if (!user) QBScreenLock.clear(); else if (!(await QBScreenLock.ensure(user))) return;
     if (!user) { location.replace("index.html"); return; }
     S.user = user; mountSubmissionList(user);
     $("qp-upload-card").hidden = false;

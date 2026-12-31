@@ -1354,6 +1354,7 @@
     syncDropdowns();
     firebase.auth().onAuthStateChanged(
       run(async (user) => {
+        if (!user) QBScreenLock.clear(); else if (!(await QBScreenLock.ensure(user))) return;
         if (!user) {
           location.replace("index.html");
           return;
