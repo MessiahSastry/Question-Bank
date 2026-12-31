@@ -153,18 +153,21 @@
   }
   async function flow(user) {
     message("Checking screen-lock access…");
-    if (!root.isSecureContext || !root.PublicKeyCredential || !navigator.credentials?.get || !navigator.credentials?.create) {
-      message("Screen lock is unavailable here. Open this page in Chrome or Safari on a device with a screen lock.");
-      button("Try again", () => flow(user)); return;
-    }
     try {
+      // Only the server can grant the school administrator's exception, after
+      // verifying the Firebase school session. Never infer it from local data.
+      const s = await request(user, { action: "status" });
+      if (s.screenLockExempt === true) { release(user); return; }
+      if (!root.isSecureContext || !root.PublicKeyCredential || !navigator.credentials?.get || !navigator.credentials?.create) {
+        message("Screen lock is unavailable here. Open this page in Chrome or Safari on a device with a screen lock.");
+        button("Try again", () => flow(user)); return;
+      }
       const old = receipt();
       if (old?.uid === user.uid && old.exp > Date.now()) {
         const r = await request(user, { action: "session", session: old.session });
         if (r.valid) { release(user); return; }
       }
       try { root.sessionStorage.removeItem(KEY); } catch {}
-      const s = await request(user, { action: "status" });
       if (!s.registered) return prepareSetup(user);
       const start = await request(user, { action: "auth-start" }); start.createdAt = Date.now();
       await getAssertion(user, start);
