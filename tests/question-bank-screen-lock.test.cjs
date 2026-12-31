@@ -29,11 +29,17 @@ test("screen lock verifies school identity, user verification, origin, replay an
     old: { uid: "teacher1", email: "teacher@stpatricksschool.com", auth_time: 1, firebase: {sign_in_provider:"password"} },
     other: { uid: "teacher2", email: "other@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
     owner: { uid: "owner", email: "messiah.sastry@stpatricksschool.com", auth_time: 1, firebase: {sign_in_provider:"password"} },
+    adminFresh: { uid: "owner", email: "messiah.sastry@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
     outsider: { uid: "outsider", email: "x@example.org", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
   };
   const admin = { auth: () => ({
     async verifyIdToken(t) { if (!users[t]) throw Error(); return users[t]; },
-    async getUser(uid) { return { email: Object.values(users).find(u => u.uid === uid).email, disabled: false }; }
+    async getUser(uid) { return { uid, email: Object.values(users).find(u => u.uid === uid).email, disabled: false }; },
+    async getUserByEmail(email) {
+      const u = Object.values(users).find(x => x.email === email);
+      if (!u) throw Object.assign(Error("not found"), { code: "auth/user-not-found" });
+      return { uid: u.uid, email: u.email, disabled: false };
+    }
   }) };
   const app = express(); app.use(express.json());
   app.use("/lock", createRouter({ express, admin, db: fakeDB(), secret: "synthetic-test-secret", sealBox }));
@@ -94,5 +100,30 @@ test("screen lock verifies school identity, user verification, origin, replay an
     assert.notEqual((await call("auth-finish",{nonce:a.body.nonce,response:auth(a.body.options.challenge,5,1)})).status,200);
     a=await call("auth-start");
     assert.notEqual((await call("auth-finish",{nonce:a.body.nonce,response:auth(a.body.options.challenge,5,2,"https://evil.example")})).status,200);
+    const email = "teacher@stpatricksschool.com";
+    assert.equal((await call("admin-reset-lookup",{email})).status,403);
+    assert.equal((await call("admin-reset-lookup",{email:"not-school@example.org"},"adminFresh")).status,400);
+    assert.equal((await call("admin-reset-lookup",{email:"missing@stpatricksschool.com"},"adminFresh")).status,404);
+    assert.equal((await call("admin-reset-lookup",{email:"messiah.sastry@stpatricksschool.com"},"adminFresh")).status,400);
+    const lookup=await call("admin-reset-lookup",{email},"adminFresh");
+    assert.equal(lookup.body.target.uid,"teacher1"); assert.equal(lookup.body.recentSignIn,true);
+    assert.equal((await call("admin-reset-confirm",{email,confirmEmail:email,confirmUid:"teacher1"},"owner")).body.code,"recent_login_required");
+    assert.equal((await call("admin-reset-confirm",{email,confirmEmail:email,confirmUid:"teacher2"},"adminFresh")).status,400);
+    // Another account's registration must survive the reset.
+    const os=await call("register-start",{},"other");
+    const od=await call("register-finish",{nonce:os.body.nonce,response:reg(os.body.options.challenge,0x45)},"other");
+    assert.equal(od.status,200,JSON.stringify(od.body));
+    const stale=await call("auth-start");
+    const reset=await call("admin-reset-confirm",{email,confirmEmail:email,confirmUid:"teacher1"},"adminFresh");
+    assert.equal(reset.body.reset,true);
+    const st=await call("status"); assert.equal(st.body.registered,false); assert.equal(st.body.freshLoginRequired,true);
+    assert.equal((await call("session",{session:done.body.session})).body.valid,false);
+    assert.equal((await call("register-start")).body.code,"fresh_login_required");
+    assert.equal((await call("status",{},"other")).body.registered,true);
+    assert.equal((await call("session",{session:od.body.session},"other")).body.valid,true);
+    users.renewed={...users.fresh,auth_time:Math.floor(Date.now()/1000)+2};
+    assert.equal((await call("status",{},"renewed")).body.freshLoginRequired,false);
+    assert.equal((await call("auth-finish",{nonce:stale.body.nonce,response:auth(stale.body.options.challenge,5,2)},"renewed")).status,404);
+    assert.equal((await call("register-start",{},"renewed")).status,200);
   } finally { await new Promise(r=>server.close(r)); }
 });
