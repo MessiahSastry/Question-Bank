@@ -30,14 +30,11 @@ test("screen lock verifies school identity, user verification, origin, replay an
     other: { uid: "teacher2", email: "other@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
     owner: { uid: "owner", email: "messiah.sastry@stpatricksschool.com", auth_time: 1, firebase: {sign_in_provider:"password"} },
     adminFresh: { uid: "owner", email: "messiah.sastry@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
-    mailGood: { uid: "teacher1", email: "teacher@stpatricksschool.com", email_verified: true, auth_time: Math.floor(Date.now()/1000) },
-    mailBad: { uid: "teacher2", email: "other@stpatricksschool.com", email_verified: true, auth_time: Math.floor(Date.now()/1000) },
     outsider: { uid: "outsider", email: "x@example.org", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
   };
-  let emailVerified = true;
   const admin = { auth: () => ({
     async verifyIdToken(t) { if (!users[t]) throw Error(); return users[t]; },
-    async getUser(uid) { return { uid, email: Object.values(users).find(u => u.uid === uid).email, disabled: false, emailVerified }; },
+    async getUser(uid) { return { uid, email: Object.values(users).find(u => u.uid === uid).email, disabled: false }; },
     async getUserByEmail(email) {
       const u = Object.values(users).find(x => x.email === email);
       if (!u) throw Object.assign(Error("not found"), { code: "auth/user-not-found" });
@@ -45,19 +42,7 @@ test("screen lock verifies school identity, user verification, origin, replay an
     }
   }) };
   const app = express(); app.use(express.json());
-  let exchanges = 0;
-  const fetchImpl = async (url, opts) => {
-    assert(!url.includes("?key="));
-    assert.equal(opts.headers.Authorization,"Bearer test-access");
-    const b=JSON.parse(opts.body);
-    if (b.email==="nonexistent-probe@example.invalid")
-      return {ok:false,status:400,json:async()=>({error:{message:"INVALID_OOB_CODE"}})};
-    exchanges++;
-    assert.equal(b.email,"teacher@stpatricksschool.com");
-    return { ok:true, json:async()=>({idToken:b.oobCode[0]==="a"?"mailGood":"mailBad",isNewUser:false}) };
-  };
-  app.use("/lock", createRouter({ express, admin, db: fakeDB(), secret: "synthetic-test-secret", sealBox,
-    accessTokenProvider:async()=>({access_token:"test-access"}), fetchImpl }));
+  app.use("/lock", createRouter({ express, admin, db: fakeDB(), secret: "synthetic-test-secret", sealBox }));
   const server = app.listen(0, "127.0.0.1");
   await new Promise(r => server.once("listening", r));
   const url = "http://127.0.0.1:" + server.address().port + "/lock";
@@ -116,31 +101,19 @@ test("screen lock verifies school identity, user verification, origin, replay an
     a=await call("auth-start");
     assert.notEqual((await call("auth-finish",{nonce:a.body.nonce,response:auth(a.body.options.challenge,5,2,"https://evil.example")})).status,200);
     const email = "teacher@stpatricksschool.com";
-    const confirm={email,confirmEmail:email,confirmUid:"teacher1"};
-    assert.equal((await call("email-link-start")).status,403);
-    assert.equal((await call("admin-email-link-enable",confirm)).status,403);
-    assert.equal((await call("admin-email-link-enable",confirm,"owner")).status,403);
-    assert.equal((await call("admin-email-link-enable",{...confirm,confirmUid:"teacher2"},"adminFresh")).status,400);
-    const enabled=await call("admin-email-link-enable",confirm,"adminFresh"); assert.equal(enabled.body.enabled,true,JSON.stringify(enabled));
-    assert.equal((await call("status")).body.emailFallbackAllowed,true);
-    assert.equal((await call("status",{},"other")).body.emailFallbackAllowed,false);
-    assert.equal((await call("email-link-start",{},"other")).status,403);
-    emailVerified=false;
-    assert.equal((await call("email-link-finish",{oobCode:"a".repeat(30)})).body.code,"verify_email_first");
-    assert.equal((await call("status")).body.emailVerified,false);
-    emailVerified=true;
-    assert.equal((await call("email-link-start")).body.verifyFirst,false);
-    assert.equal((await call("email-link-start")).status,429);
-    assert.equal((await call("email-link-finish",{oobCode:"b".repeat(30)})).status,400);
-    const mail=await call("email-link-finish",{oobCode:"a".repeat(30)});
-    assert.equal(mail.status,200,JSON.stringify(mail.body));
-    assert.equal(mail.body.expiresIn,30*60*1000);
-    assert.equal((await call("session",{session:mail.body.session})).body.valid,true);
-    assert.equal((await call("register-start",{session:mail.body.session})).status,409,
-      "email fallback must not authorize enrolling another passkey");
-    assert.equal((await call("admin-email-link-disable",confirm,"adminFresh")).body.enabled,false);
-    assert.equal((await call("session",{session:mail.body.session})).body.valid,false);
-    assert.equal(exchanges,2);
+    const direct={email,confirmEmail:email,confirmUid:"teacher1"};
+    assert.equal((await call("admin-direct-access-enable",direct)).status,403);
+    assert.equal((await call("admin-direct-access-enable",direct,"owner")).status,403);
+    assert.equal((await call("admin-direct-access-enable",{...direct,confirmUid:"teacher2"},"adminFresh")).status,400);
+    assert.equal((await call("admin-direct-access-enable",direct,"adminFresh")).body.enabled,true);
+    assert.equal((await call("status")).body.screenLockExempt,true);
+    assert.equal((await call("status")).body.isSchoolAdmin,false);
+    assert.equal((await call("status")).body.emailFallbackAllowed,undefined);
+    assert.equal((await call("status",{},"other")).body.screenLockExempt,false);
+    assert.equal((await call("admin-reset-lookup",{email},"adminFresh")).body.directAccessEnabled,true);
+    assert.equal((await call("admin-direct-access-enable",{email:"other@stpatricksschool.com",confirmEmail:"other@stpatricksschool.com",confirmUid:"teacher2"},"adminFresh")).status,409);
+    assert.equal((await call("admin-direct-access-disable",direct,"adminFresh")).body.enabled,false);
+    assert.equal((await call("status")).body.screenLockExempt,false);
     assert.equal((await call("admin-reset-lookup",{email})).status,403);
     assert.equal((await call("admin-reset-lookup",{email:"not-school@example.org"},"adminFresh")).status,400);
     assert.equal((await call("admin-reset-lookup",{email:"missing@stpatricksschool.com"},"adminFresh")).status,404);
