@@ -20,7 +20,7 @@ const equal = (a, b) => {
 const error = (status, code, message) => Object.assign(new Error(message), { status, code });
 const SESSION_MS = 8 * 60 * 60 * 1000, CHALLENGE_MS = 90 * 1000;
 
-module.exports = function screenLockRouter({ express, admin, db, secret, sealBox }) {
+module.exports = function screenLockRouter({ express, admin, db, secret, sealBox, firebaseApiKey, fetchImpl = globalThis.fetch }) {
   const router = express.Router();
   const box = sealBox("question-bank-screen-lock-v1\0" + (secret || ""));
   if (!secret) throw Error("Screen-lock secret is not configured.");
@@ -30,6 +30,10 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
   // A reset changes this account's version, invalidating previously issued
   // receipts and challenges even if a browser still has a copy.
   const resets = db.collection("campusQuestionBankScreenLockResetsV1");
+  // Only the administrator can select the single fallback account. Seal the
+  // record so client-side Firestore access cannot forge an exception.
+  const fallback = db.collection("campusQuestionBankEmailFallbackV1").doc("active");
+  const emailRates = db.collection("campusQuestionBankEmailRatesV1");
   const resetRef = uid => resets.doc(hash(uid));
   const versionOf = (snap, uid) => {
     if (!snap.exists) return 0;
@@ -65,18 +69,46 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
     try { return JSON.parse(box.open(Buffer.from(data.sealed, "base64"), id).toString()); }
     catch { throw error(503, "storage_unavailable", "Screen-lock storage could not be verified."); }
   };
-  const mac = payload => crypto.createHmac("sha256", signingKey).update(payload).digest("base64url");
-  const issue = (uid, origin, version) => {
-    const payload = Buffer.from(JSON.stringify({ uid, origin, version, exp: Date.now() + SESSION_MS, nonce: random() })).toString("base64url");
-    return { session: payload + "." + mac(payload), expiresIn: SESSION_MS };
+  const readFallback = snap => {
+    if (!snap.exists) return null;
+    const v = unpack(fallback.id, snap.data());
+    if (!v || typeof v.uid !== "string" || typeof v.email !== "string" || !valid(v.generation))
+      throw error(503, "storage_unavailable", "Email fallback state could not be verified.");
+    return v;
   };
-  const sessionValid = (token, uid, origin, version) => {
+  const matchesFallback = (slot, user) => !!slot && slot.uid === user.uid &&
+    slot.email === String(user.email || "").toLowerCase();
+  async function emailRate(uid) {
+    const ref = emailRates.doc(hash(uid));
+    await db.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      const v = snap.exists ? unpack(ref.id, snap.data()) : { uid, times: [] };
+      if (v.uid !== uid || !Array.isArray(v.times)) throw error(503, "storage_unavailable", "Email request state is invalid.");
+      const now = Date.now(), times = v.times.filter(t => Number.isSafeInteger(t) && t > now - 3600000);
+      if (times.length && times[times.length - 1] > now - 60000 || times.length >= 6)
+        throw error(429, "email_rate", "Please wait before requesting another email.");
+      times.push(now);
+      tx.set(ref, pack(ref.id, { uid, times }));
+    });
+  }
+  const mac = payload => crypto.createHmac("sha256", signingKey).update(payload).digest("base64url");
+  const issue = (uid, origin, version, emailGeneration = null) => {
+    const ttl = emailGeneration ? 30 * 60 * 1000 : SESSION_MS;
+    const payload = Buffer.from(JSON.stringify({ uid, origin, version, emailGeneration, exp: Date.now() + ttl, nonce: random() })).toString("base64url");
+    return { session: payload + "." + mac(payload), expiresIn: ttl };
+  };
+  const sessionValid = async (token, uid, origin, version, allowEmail = true) => {
     if (typeof token !== "string" || token.length > 1500) return false;
     const parts = token.split(".");
     if (parts.length !== 2 || !equal(mac(parts[0]), parts[1])) return false;
     try {
       const v = JSON.parse(Buffer.from(parts[0], "base64url").toString());
-      return v.uid === uid && v.origin === origin && (v.version || 0) === version && Number.isSafeInteger(v.exp) && v.exp > Date.now();
+      if (v.uid !== uid || v.origin !== origin || (v.version || 0) !== version ||
+          !Number.isSafeInteger(v.exp) || v.exp <= Date.now()) return false;
+      if (!v.emailGeneration) return true;
+      if (!allowEmail) return false;
+      const slot = readFallback(await fallback.get());
+      return !!slot && slot.uid === uid && equal(slot.generation, v.emailGeneration);
     } catch { return false; }
   };
   router.use((req, res, next) => {
@@ -94,18 +126,43 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       } catch { throw error(401, "login_required", "Your school sign-in has expired."); }
       if (!String(user.email).toLowerCase().endsWith("@stpatricksschool.com"))
         throw error(403, "school_account", "Use your school account.");
-      req.schoolUser = user; req.schoolOrigin = origin; next();
+      req.schoolUser = user; req.schoolOrigin = origin;
+      req.schoolAccount = await admin.auth().getUser(user.uid);
+      next();
     }).catch(next);
   });
   router.post("/", (req, res, next) => {
     Promise.resolve().then(async () => {
       const user = req.schoolUser, uid = user.uid, origin = req.schoolOrigin, rpID = new URL(origin).hostname;
       const b = req.body || {}, action = b.action, id = recordId(uid, origin), ref = records.doc(id);
+      if (action === "admin-email-link-enable" || action === "admin-email-link-disable") {
+        if (!isInCharge(user) || !recentAdmin(user))
+          throw error(403, "recent_admin_required", "Sign in again as administrator to change email fallback.");
+        const target = await resetTarget(b);
+        if (target.uid === uid || b.confirmUid !== target.uid ||
+            String(b.confirmEmail || "").toLowerCase() !== target.email)
+          throw error(400, "confirmation", "Confirm the exact school account first.");
+        await db.runTransaction(async tx => {
+          const current = readFallback(await tx.get(fallback));
+          if (current && current.uid !== target.uid)
+            throw error(409, "fallback_in_use", "Another account already has the email fallback. Disable that one first.");
+          if (action === "admin-email-link-disable") {
+            if (current) tx.delete(fallback);
+          } else {
+            tx.set(fallback, pack(fallback.id, { uid: target.uid, email: target.email,
+              generation: random(), enabledBy: uid, enabledAt: Date.now() }));
+          }
+        });
+        return res.json({ enabled: action === "admin-email-link-enable", email: target.email });
+      }
       if (action === "admin-reset-lookup" || action === "admin-reset-confirm") {
         if (!isInCharge(user)) throw error(403, "admin_required", "School administrator access is required.");
         const target = await resetTarget(b);
         if (target.uid === uid) throw error(400, "admin_account", "This account cannot be reset here.");
-        if (action === "admin-reset-lookup") return res.json({ target, recentSignIn: recentAdmin(user) });
+        if (action === "admin-reset-lookup") {
+          const slot = readFallback(await fallback.get());
+          return res.json({ target, recentSignIn: recentAdmin(user), emailFallbackEnabled: slot?.uid === target.uid });
+        }
         if (!recentAdmin(user)) throw error(401, "recent_login_required", "Sign in again as administrator before confirming a reset.");
         if (b.confirmUid !== target.uid || String(b.confirmEmail || "").toLowerCase() !== target.email)
           throw error(400, "confirmation", "Confirm the exact school account first.");
@@ -124,19 +181,54 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       }
       const version = versionOf(await resetRef(uid).get(), uid);
       const freshLoginRequired = needsFreshLogin(user, version);
-      if (action === "session") return res.json({ valid: !freshLoginRequired && sessionValid(b.session, uid, origin, version) });
+      if (action === "session") return res.json({ valid: !freshLoginRequired && await sessionValid(b.session, uid, origin, version) });
+      if (action === "email-link-start" || action === "email-link-finish") {
+        const slot = readFallback(await fallback.get());
+        if (!matchesFallback(slot, user)) throw error(403, "fallback_disabled", "Email fallback is not enabled for this account.");
+        if (freshLoginRequired) throw error(401, "fresh_login_required", "Sign out and sign in with your school account first.");
+        if (action === "email-link-start") {
+          await emailRate(uid);
+          return res.json({ allowed: true, verifyFirst: !req.schoolAccount.emailVerified });
+        }
+        if (!req.schoolAccount.emailVerified)
+          throw error(409, "verify_email_first", "Verify your school email before using an email link.");
+        if (!firebaseApiKey || typeof fetchImpl !== "function")
+          throw error(503, "email_unavailable", "Email-link verification is unavailable.");
+        if (typeof b.oobCode !== "string" || !/^[A-Za-z0-9_-]{20,2048}$/.test(b.oobCode))
+          throw error(400, "invalid_link", "This email link is invalid or expired.");
+        let result;
+        try {
+          const r = await fetchImpl("https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=" + encodeURIComponent(firebaseApiKey), {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: slot.email, oobCode: b.oobCode }),
+            signal: AbortSignal.timeout(10000)
+          });
+          if (!r.ok) throw Error();
+          result = await r.json();
+          const verified = await admin.auth().verifyIdToken(result.idToken, true);
+          if (verified.uid !== uid || String(verified.email || "").toLowerCase() !== slot.email ||
+              verified.email_verified !== true || result.isNewUser === true) throw Error();
+        } catch { throw error(400, "invalid_link", "This email link is invalid, expired, or for a different account."); }
+        const latest = readFallback(await fallback.get());
+        if (!matchesFallback(latest, user) || !equal(latest.generation, slot.generation) ||
+            versionOf(await resetRef(uid).get(), uid) !== version)
+          throw error(409, "fallback_changed", "Email fallback changed. Ask the administrator for help.");
+        return res.json(issue(uid, origin, version, slot.generation));
+      }
       const snap = await ref.get();
       const record = snap.exists ? unpack(id, snap.data()) : { uid, origin, credentials: [] };
       if (record.uid !== uid || record.origin !== origin) throw error(503, "storage_unavailable", "Invalid screen-lock record.");
       // recentPassword is a compatibility flag for cached older clients. No
       // password reauthentication is requested for an already valid school session.
       if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: true,
-        screenLockExempt: isInCharge(user), freshLoginRequired });
+        screenLockExempt: isInCharge(user), freshLoginRequired,
+        emailFallbackAllowed: matchesFallback(readFallback(await fallback.get()), user),
+        emailVerified: req.schoolAccount.emailVerified === true });
       if (freshLoginRequired) throw error(401, "fresh_login_required", "Sign in again to set up a new Question Bank screen lock.");
       const registration = action === "register-start" || action === "register-finish";
       const authentication = action === "auth-start" || action === "auth-finish";
       if (!registration && !authentication) throw error(400, "action", "Unknown screen-lock action.");
-      if (registration && record.credentials.length && !sessionValid(b.session, uid, origin, version))
+      if (registration && record.credentials.length && !await sessionValid(b.session, uid, origin, version, false))
         throw error(409, "screen_lock_required", "Verify your existing screen lock before adding another device.");
       if (registration && record.credentials.length >= 8) throw error(409, "limit", "Please ask the administrator to reset your screen-lock devices.");
       if (authentication && !record.credentials.length) throw error(404, "not_registered", "Set up screen lock first.");
@@ -199,7 +291,7 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         if (registration) {
           // An existing account may add a device only after a previously
           // registered screen lock has been verified, even if two starts raced.
-          if (latest.credentials.length && !sessionValid(b.session, uid, origin, currentVersion))
+          if (latest.credentials.length && !await sessionValid(b.session, uid, origin, currentVersion, false))
             throw error(409, "screen_lock_required", "Verify your existing screen lock before adding another device.");
           const c = verified.registrationInfo.credential;
           if (latest.credentials.length >= 8 || latest.credentials.some(x => x.id === c.id))
