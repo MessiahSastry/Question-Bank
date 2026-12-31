@@ -32,11 +32,15 @@ jobs:
             if(!before.ok)throw Error("CONFIG_READ_"+before.status);
             const cfg=await before.json(),email=cfg.signIn?.email;
             console.log("EMAIL_CONFIG",JSON.stringify({enabled:email?.enabled,passwordRequired:email?.passwordRequired??"omitted"}));
-            const probe=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=AIzaSyAszVhWXUUOYLQ7VimKmPKf1yEu_CI9RCE",{
-              method:"POST",headers:{"Content-Type":"application/json"},
-              body:JSON.stringify({email:"nonexistent-probe@example.invalid",oobCode:"invalid-probe-code-000000000000000000000000000000000000"})});
-            const data=await probe.json();
-            const message=String(data.error?.message||"").split(/[ :]/)[0];
-            console.log("EMAIL_LINK_PROBE",probe.status,/^[A-Z_]+$/.test(message)?message:"OTHER");
+            async function probe(label,endpoint,extra) {
+              const p=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json",...extra},
+                body:JSON.stringify({email:"nonexistent-probe@example.invalid",oobCode:"invalid-probe-code-000000000000000000000000000000000000"})});
+              const d=await p.json(), e=d.error||{}, msg=String(e.message||"");
+              const reasons=(e.details||[]).map(x=>x.reason).filter(x=>typeof x==="string"&&/^[A-Z0-9_]+$/.test(x));
+              console.log("PROBE",label,p.status,JSON.stringify({status:e.status||"",reasons,referrerBlocked:/referer|referrer/i.test(msg),apiKeyInvalid:/api key.*(invalid|not valid)/i.test(msg),missingKey:/api key.*(required|missing)/i.test(msg),invalidCode:/INVALID_OOB_CODE/.test(msg),operationNotAllowed:/OPERATION_NOT_ALLOWED/.test(msg)}));
+            }
+            await probe("oauth-no-key","https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink",{Authorization:"Bearer "+token,"X-Goog-User-Project":"stpatricks-questionbank"});
+            await probe("oauth-with-key","https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=AIzaSyAszVhWXUUOYLQ7VimKmPKf1yEu_CI9RCE",{Authorization:"Bearer "+token,"X-Goog-User-Project":"stpatricks-questionbank"});
+            await probe("key-only","https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=AIzaSyAszVhWXUUOYLQ7VimKmPKf1yEu_CI9RCE",{});
           })().catch(e=>{console.error(String(e.message||"CONFIG_FAILED").slice(0,100));process.exitCode=1});
           NODE
