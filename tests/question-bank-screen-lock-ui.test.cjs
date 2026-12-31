@@ -44,11 +44,15 @@ test("first setup, returning prompt, cancelled lock, and same-tab navigation",as
   p=page({registered:true,receipt});promise=p.w.QBScreenLock.ensure(p.user);assert.equal(await promise,true);assert.ok(p.calls.includes("session"));assert.ok(!p.calls.includes("get"));p.d.window.close();
   p=page({registered:true,receipt,external:true});promise=p.w.QBScreenLock.ensure(p.user);assert.equal(await promise,true);assert.ok(p.calls.includes("get"));assert.ok(!p.calls.includes("session"));p.d.window.close();
 });
-test("existing login must reauthenticate before enrolling a new device",async()=>{
+test("an existing school login never asks for its password again",async()=>{
   const p=page({recent:false}),promise=p.w.QBScreenLock.ensure(p.user);
-  await until(()=>!p.w.document.querySelector("#sp-qb-lock form")?.hidden);
-  p.w.document.querySelector("#sp-qb-password").value="synthetic";
-  p.w.document.querySelector("#sp-qb-lock form").dispatchEvent(new p.w.Event("submit",{cancelable:true}));
   await until(()=>!p.w.document.querySelector("#sp-qb-action")?.hidden);
+  assert.equal(p.w.document.querySelector("#sp-qb-lock input[type=password]"),null);
+  assert.match(p.w.document.querySelector("#sp-qb-action").textContent,/Set up screen lock/);
   p.w.document.querySelector("#sp-qb-action").click();assert.equal(await promise,true);p.d.window.close();
+  const returning=page({registered:true,cancel:true,recent:false}), locked=returning.w.QBScreenLock.ensure(returning.user);
+  await until(()=>!returning.w.document.querySelector("#sp-qb-action")?.hidden);
+  assert.equal(returning.w.document.querySelector("#sp-qb-lock input[type=password]"),null);
+  assert.match(returning.w.document.querySelector("#sp-qb-action").textContent,/Try screen lock/);
+  returning.w.QBScreenLock.clear();assert.equal(await locked,false);returning.d.window.close();
 });
