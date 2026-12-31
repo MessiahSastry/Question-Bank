@@ -3,6 +3,7 @@
 // authority. No passwords, PINs, or biometric templates are received here.
 const crypto = require("node:crypto");
 const W = require("@simplewebauthn/server");
+const { isInCharge } = require("./core.cjs");
 const ORIGINS = new Set([
   "https://messiahsastry.github.io",
   "https://stpatricks-questionbank.web.app",
@@ -75,7 +76,7 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       if (record.uid !== uid || record.origin !== origin) throw error(503, "storage_unavailable", "Invalid screen-lock record.");
       // recentPassword is a compatibility flag for cached older clients. No
       // password reauthentication is requested for an already valid school session.
-      if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: true });
+      if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: true, screenLockExempt: isInCharge(user) });
       const registration = action === "register-start" || action === "register-finish";
       const authentication = action === "auth-start" || action === "auth-finish";
       if (!registration && !authentication) throw error(400, "action", "Unknown screen-lock action.");
