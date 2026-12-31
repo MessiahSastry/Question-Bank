@@ -47,9 +47,11 @@ test("screen lock verifies school identity, user verification, origin, replay an
     assert.equal((await call("status", {}, "bad")).status,401);
     assert.equal((await call("status", {}, "outsider")).status,403);
     assert.equal((await call("status", {}, "fresh", "https://evil.example")).status,403);
-    assert.equal((await call("register-start", {}, "old")).body.code,"reauth_required");
+    // A valid, already signed-in school session can enroll its first screen lock
+    // without asking for the school password again.
+    assert.equal((await call("register-start", {}, "old")).status,200);
     assert.equal((await call("status")).body.registered,false);
-    const start=await call("register-start"); assert.equal(start.status,200);
+    const start=await call("register-start", {}, "old"); assert.equal(start.status,200);
     assert.equal(start.body.options.authenticatorSelection.userVerification,"required");
     const { publicKey, privateKey }=crypto.generateKeyPairSync("ec",{namedCurve:"prime256v1"});
     const jwk=publicKey.export({format:"jwk"}), cred=crypto.randomBytes(32), cid=b64(cred), rp=sha("messiahsastry.github.io");
@@ -66,6 +68,10 @@ test("screen lock verifies school identity, user verification, origin, replay an
     const done=await call("register-finish",{nonce:s2.body.nonce,response:reg(s2.body.options.challenge,0x45)});
     assert.equal(done.status,200,JSON.stringify(done.body)); assert.ok(done.body.session);
     assert.equal((await call("status")).body.registered,true);
+    // A remembered Firebase session alone must not replace an existing lock.
+    assert.equal((await call("register-start", {}, "old")).body.code,"screen_lock_required");
+    assert.equal((await call("register-start",{session:done.body.session},"old")).status,200);
+    assert.equal((await call("register-start",{session:done.body.session+"x"})).body.code,"screen_lock_required");
     assert.equal((await call("status",{},"other")).body.registered,false);
     assert.equal((await call("session",{session:done.body.session})).body.valid,true);
     assert.equal((await call("session",{session:done.body.session},"other")).body.valid,false);
