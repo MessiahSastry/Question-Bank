@@ -205,6 +205,8 @@ async function builder(t, email = ADMIN) {
   };
   // Evaluate in one script scope so classic-script lexical declarations match a browser.
   const inline = [...dom.window.document.querySelectorAll("script:not([src])")].map(s => s.textContent).join("\n");
+  // Builder tests start after the separate screen-lock gate.
+  w.QBScreenLock = { ensure: async () => true, clear() {} };
   w.eval(file("question-paper-client.js") + "\n" + file("question-paper-builder.js") + "\n" + inline);
   await new Promise(resolve => setTimeout(resolve, 30));
   return { w, calls };
