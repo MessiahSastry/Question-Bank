@@ -31,15 +31,12 @@ jobs:
             const before=await fetch(url,{headers});
             if(!before.ok)throw Error("CONFIG_READ_"+before.status);
             const cfg=await before.json(),email=cfg.signIn?.email;
-            if(!email?.enabled)throw Error("EMAIL_PROVIDER_NOT_ENABLED");
-            if(!email.passwordRequired){console.log("EMAIL_LINK_ALREADY_ENABLED");return}
-            const r=await fetch(url+"?updateMask=signIn.email.passwordRequired",{method:"PATCH",headers,
-              body:JSON.stringify({signIn:{email:{passwordRequired:false}}})});
-            if(!r.ok)throw Error("CONFIG_UPDATE_"+r.status);
-            const after=await fetch(url,{headers});
-            if(!after.ok)throw Error("CONFIG_VERIFY_"+after.status);
-            const v=(await after.json()).signIn?.email;
-            if(!v?.enabled || v.passwordRequired!==false)throw Error("CONFIG_NOT_CONFIRMED");
-            console.log("EMAIL_LINK_ENABLED_PASSWORD_LOGIN_REMAINS");
+            console.log("EMAIL_CONFIG",JSON.stringify({enabled:email?.enabled,passwordRequired:email?.passwordRequired??"omitted"}));
+            const probe=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=AIzaSyAszVhWXUUOYLQ7VimKmPKf1yEu_CI9RCE",{
+              method:"POST",headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({email:"nonexistent-probe@example.invalid",oobCode:"invalid-probe-code-000000000000000000000000000000000000"})});
+            const data=await probe.json();
+            const message=String(data.error?.message||"").split(/[ :]/)[0];
+            console.log("EMAIL_LINK_PROBE",probe.status,/^[A-Z_]+$/.test(message)?message:"OTHER");
           })().catch(e=>{console.error(String(e.message||"CONFIG_FAILED").slice(0,100));process.exitCode=1});
           NODE
