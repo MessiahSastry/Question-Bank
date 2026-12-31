@@ -1,0 +1,89 @@
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict"), crypto = require("node:crypto");
+const { createRequire } = require("node:module");
+const dep = createRequire(require.resolve("../descriptive-review-functions/package.json"));
+const express = dep("express"), { encodeCBOR } = dep("@levischuck/tiny-cbor");
+const createRouter = require("../descriptive-review-functions/screen-lock.cjs");
+const { sealBox } = require("../descriptive-review/core.cjs");
+const b64 = x => Buffer.from(x).toString("base64url");
+const sha = x => crypto.createHash("sha256").update(x).digest();
+const origin = "https://messiahsastry.github.io";
+function fakeDB() {
+  const data = new Map();
+  const collection = name => ({ doc(id) {
+    const key = name + "/" + id;
+    return { id, async get() { const v = data.get(key); return { exists: v !== undefined, data: () => structuredClone(v) }; },
+      async set(v) { data.set(key, structuredClone(v)); }, _key: key };
+  } });
+  return { collection, async runTransaction(fn) {
+    const changes = []; const tx = {
+      get: r => r.get(), delete: r => changes.push(() => data.delete(r._key)),
+      set: (r, v) => changes.push(() => data.set(r._key, structuredClone(v)))
+    };
+    const result = await fn(tx); changes.forEach(f => f()); return result;
+  } };
+}
+test("screen lock verifies school identity, user verification, origin, replay and signed sessions", async () => {
+  const users = {
+    fresh: { uid: "teacher1", email: "teacher@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
+    old: { uid: "teacher1", email: "teacher@stpatricksschool.com", auth_time: 1, firebase: {sign_in_provider:"password"} },
+    other: { uid: "teacher2", email: "other@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
+    outsider: { uid: "outsider", email: "x@example.org", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
+  };
+  const admin = { auth: () => ({
+    async verifyIdToken(t) { if (!users[t]) throw Error(); return users[t]; },
+    async getUser(uid) { return { email: Object.values(users).find(u => u.uid === uid).email, disabled: false }; }
+  }) };
+  const app = express(); app.use(express.json());
+  app.use("/lock", createRouter({ express, admin, db: fakeDB(), secret: "synthetic-test-secret", sealBox }));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(r => server.once("listening", r));
+  const url = "http://127.0.0.1:" + server.address().port + "/lock";
+  const call = async (action, fields={}, token="fresh", o=origin) => {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type":"application/json", Authorization:"Bearer "+token, Origin:o }, body:JSON.stringify({action,...fields}) });
+    return { status:r.status, body:await r.json() };
+  };
+  try {
+    assert.equal((await call("status", {}, "bad")).status,401);
+    assert.equal((await call("status", {}, "outsider")).status,403);
+    assert.equal((await call("status", {}, "fresh", "https://evil.example")).status,403);
+    assert.equal((await call("register-start", {}, "old")).body.code,"reauth_required");
+    assert.equal((await call("status")).body.registered,false);
+    const start=await call("register-start"); assert.equal(start.status,200);
+    assert.equal(start.body.options.authenticatorSelection.userVerification,"required");
+    const { publicKey, privateKey }=crypto.generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+    const jwk=publicKey.export({format:"jwk"}), cred=crypto.randomBytes(32), cid=b64(cred), rp=sha("messiahsastry.github.io");
+    const cose=Buffer.from(encodeCBOR(new Map([[1,2],[3,-7],[-1,1],[-2,Buffer.from(jwk.x,"base64url")],[-3,Buffer.from(jwk.y,"base64url")]])));
+    const reg=(challenge,flags) => {
+      const len=Buffer.alloc(2);len.writeUInt16BE(cred.length);
+      const auth=Buffer.concat([rp,Buffer.from([flags]),Buffer.alloc(4),Buffer.alloc(16),len,cred,cose]);
+      return {id:cid,rawId:cid,type:"public-key",clientExtensionResults:{},authenticatorAttachment:"platform",response:{
+        clientDataJSON:b64(JSON.stringify({type:"webauthn.create",challenge,origin,crossOrigin:false})),
+        attestationObject:b64(encodeCBOR(new Map([["fmt","none"],["attStmt",new Map()],["authData",auth]]))),transports:["internal"]}};
+    };
+    assert.notEqual((await call("register-finish",{nonce:start.body.nonce,response:reg(start.body.options.challenge,0x41)})).status,200);
+    const s2=await call("register-start");
+    const done=await call("register-finish",{nonce:s2.body.nonce,response:reg(s2.body.options.challenge,0x45)});
+    assert.equal(done.status,200,JSON.stringify(done.body)); assert.ok(done.body.session);
+    assert.equal((await call("status")).body.registered,true);
+    assert.equal((await call("status",{},"other")).body.registered,false);
+    assert.equal((await call("session",{session:done.body.session})).body.valid,true);
+    assert.equal((await call("session",{session:done.body.session},"other")).body.valid,false);
+    assert.equal((await call("session",{session:done.body.session+"x"})).body.valid,false);
+    const auth=(challenge,flags,count,orig=origin)=>{
+      const n=Buffer.alloc(4);n.writeUInt32BE(count);
+      const a=Buffer.concat([rp,Buffer.from([flags]),n]);
+      const c=Buffer.from(JSON.stringify({type:"webauthn.get",challenge,origin:orig,crossOrigin:false}));
+      return {id:cid,rawId:cid,type:"public-key",clientExtensionResults:{},response:{
+        authenticatorData:b64(a),clientDataJSON:b64(c),signature:b64(crypto.sign("sha256",Buffer.concat([a,sha(c)]),privateKey))}};
+    };
+    let a=await call("auth-start"); assert.equal(a.body.options.userVerification,"required");
+    assert.notEqual((await call("auth-finish",{nonce:a.body.nonce,response:auth(a.body.options.challenge,1,1)})).status,200);
+    a=await call("auth-start");
+    const good=await call("auth-finish",{nonce:a.body.nonce,response:auth(a.body.options.challenge,5,1)});
+    assert.equal(good.status,200,JSON.stringify(good.body));assert.ok(good.body.session);
+    assert.notEqual((await call("auth-finish",{nonce:a.body.nonce,response:auth(a.body.options.challenge,5,1)})).status,200);
+    a=await call("auth-start");
+    assert.notEqual((await call("auth-finish",{nonce:a.body.nonce,response:auth(a.body.options.challenge,5,2,"https://evil.example")})).status,200);
+  } finally { await new Promise(r=>server.close(r)); }
+});
