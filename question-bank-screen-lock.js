@@ -8,6 +8,16 @@
   let pending = null, unlockedUid = null, currentUser = null, hiddenWhileUnlocked = false, overlay, title, text, action, setup, exit, form, password;
   const doc = root.document;
   if (!doc) return;
+  // A bookmark, external link or reload is a new opening, even when the browser
+  // reuses an existing tab's sessionStorage. Only internal navigation may reuse
+  // this tab's verified receipt.
+  try {
+    const nav = root.performance?.getEntriesByType?.("navigation")?.[0]?.type;
+    const ref = doc.referrer ? new URL(doc.referrer) : null;
+    const internal = ref && ref.origin === root.location.origin &&
+      /\/(combined-dashboard|questionbank-dashboard|bank|ai-gen|exam-builder|question-paper-uploads|descriptive-review)\.html$/i.test(ref.pathname);
+    if (nav === "reload" || nav === "back_forward" || !internal) root.sessionStorage.removeItem(KEY);
+  } catch { try { root.sessionStorage.removeItem(KEY); } catch {} }
   doc.documentElement.classList.add("sp-qb-pending");
   const style = doc.createElement("style");
   style.textContent = `
