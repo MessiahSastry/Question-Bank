@@ -20,7 +20,8 @@ const equal = (a, b) => {
 const error = (status, code, message) => Object.assign(new Error(message), { status, code });
 const SESSION_MS = 8 * 60 * 60 * 1000, CHALLENGE_MS = 90 * 1000;
 
-module.exports = function screenLockRouter({ express, admin, db, secret, sealBox, firebaseApiKey, fetchImpl = globalThis.fetch }) {
+module.exports = function screenLockRouter({ express, admin, db, secret, sealBox, fetchImpl = globalThis.fetch,
+  accessTokenProvider = () => admin.credential.applicationDefault().getAccessToken() }) {
   const router = express.Router();
   const box = sealBox("question-bank-screen-lock-v1\0" + (secret || ""));
   if (!secret) throw Error("Screen-lock secret is not configured.");
@@ -91,6 +92,26 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       tx.set(ref, pack(ref.id, { uid, times }));
     });
   }
+  // Use the function's Google service identity, not the browser's restricted
+  // API key. The Identity Toolkit endpoint accepts cloud-platform OAuth.
+  async function exchangeEmailCode(email, oobCode) {
+    try {
+      const credential = await accessTokenProvider();
+      if (!credential?.access_token) throw Error();
+      return await fetchImpl("https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink", {
+        method: "POST", headers: { "Content-Type": "application/json",
+          Authorization: "Bearer " + credential.access_token, "X-Goog-User-Project": "stpatricks-questionbank" },
+        body: JSON.stringify({ email, oobCode }), signal: AbortSignal.timeout(10000)
+      });
+    } catch { throw error(503, "email_unavailable", "Email-link verification is temporarily unavailable."); }
+  }
+  async function checkEmailService() {
+    const r = await exchangeEmailCode("nonexistent-probe@example.invalid", "invalid-probe-code-000000000000000000000000000000000000");
+    let d;
+    try { d = await r.json(); } catch { throw error(503, "email_unavailable", "Email-link verification is temporarily unavailable."); }
+    if (r.status !== 400 || !String(d.error?.message || "").startsWith("INVALID_OOB_CODE"))
+      throw error(503, "email_unavailable", "Email-link verification is temporarily unavailable.");
+  }
   const mac = payload => crypto.createHmac("sha256", signingKey).update(payload).digest("base64url");
   const issue = (uid, origin, version, emailGeneration = null) => {
     const ttl = emailGeneration ? 30 * 60 * 1000 : SESSION_MS;
@@ -118,16 +139,16 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       if (!ORIGINS.has(origin)) throw error(403, "origin", "This site is not authorized.");
       const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || "");
       if (!bearer) throw error(401, "login_required", "Sign in with your school account.");
-      let user;
+      let user, account;
       try {
         user = await admin.auth().verifyIdToken(bearer[1], true);
-        const account = await admin.auth().getUser(user.uid);
+        account = await admin.auth().getUser(user.uid);
         if (account.disabled || !user.email || account.email.toLowerCase() !== user.email.toLowerCase()) throw Error();
       } catch { throw error(401, "login_required", "Your school sign-in has expired."); }
       if (!String(user.email).toLowerCase().endsWith("@stpatricksschool.com"))
         throw error(403, "school_account", "Use your school account.");
       req.schoolUser = user; req.schoolOrigin = origin;
-      req.schoolAccount = await admin.auth().getUser(user.uid);
+      req.schoolAccount = account;
       next();
     }).catch(next);
   });
@@ -142,6 +163,9 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         if (target.uid === uid || b.confirmUid !== target.uid ||
             String(b.confirmEmail || "").toLowerCase() !== target.email)
           throw error(400, "confirmation", "Confirm the exact school account first.");
+        // Do not enable an unusable fallback: verify the runtime service
+        // identity can redeem a dummy, invalid code without sending mail.
+        if (action === "admin-email-link-enable") await checkEmailService();
         await db.runTransaction(async tx => {
           const current = readFallback(await tx.get(fallback));
           if (current && current.uid !== target.uid)
@@ -188,27 +212,25 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         if (freshLoginRequired) throw error(401, "fresh_login_required", "Sign out and sign in with your school account first.");
         if (action === "email-link-start") {
           await emailRate(uid);
+          if (req.schoolAccount.emailVerified) await checkEmailService();
           return res.json({ allowed: true, verifyFirst: !req.schoolAccount.emailVerified });
         }
         if (!req.schoolAccount.emailVerified)
           throw error(409, "verify_email_first", "Verify your school email before using an email link.");
-        if (!firebaseApiKey || typeof fetchImpl !== "function")
-          throw error(503, "email_unavailable", "Email-link verification is unavailable.");
         if (typeof b.oobCode !== "string" || !/^[A-Za-z0-9_-]{20,2048}$/.test(b.oobCode))
           throw error(400, "invalid_link", "This email link is invalid or expired.");
         let result;
         try {
-          const r = await fetchImpl("https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=" + encodeURIComponent(firebaseApiKey), {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email: slot.email, oobCode: b.oobCode }),
-            signal: AbortSignal.timeout(10000)
-          });
+          const r = await exchangeEmailCode(slot.email, b.oobCode);
           if (!r.ok) throw Error();
           result = await r.json();
           const verified = await admin.auth().verifyIdToken(result.idToken, true);
           if (verified.uid !== uid || String(verified.email || "").toLowerCase() !== slot.email ||
               verified.email_verified !== true || result.isNewUser === true) throw Error();
-        } catch { throw error(400, "invalid_link", "This email link is invalid, expired, or for a different account."); }
+        } catch (e) {
+          if (e.code === "email_unavailable") throw e;
+          throw error(400, "invalid_link", "This email link is invalid, expired, or for a different account.");
+        }
         const latest = readFallback(await fallback.get());
         if (!matchesFallback(latest, user) || !equal(latest.generation, slot.generation) ||
             versionOf(await resetRef(uid).get(), uid) !== version)
