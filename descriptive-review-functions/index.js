@@ -6,6 +6,8 @@ const cors = require("cors");
 const multer = require("multer");
 const createRouter = require("./router.cjs");
 const createQuestionPaperRouter = require("./question-papers.cjs");
+const createScreenLockRouter = require("./screen-lock.cjs");
+const { sealBox } = require("./core.cjs");
 if (!admin.apps.length) admin.initializeApp();
 let app;
 exports.descriptiveReviewApi = onRequest(
@@ -30,6 +32,16 @@ exports.descriptiveReviewApi = onRequest(
         }),
       );
       app.use(express.json({ limit: "2mb" }));
+      if (process.env.CAMPUS_DESCRIPTIVE_REVIEW_KEY) {
+        app.use(
+          "/api/v1/question-bank-screen-lock",
+          createScreenLockRouter({ express, admin, db: admin.firestore(),
+            secret: process.env.CAMPUS_DESCRIPTIVE_REVIEW_KEY, sealBox }),
+        );
+      } else {
+        app.use("/api/v1/question-bank-screen-lock", (_req, res) =>
+          res.status(503).json({ code: "unavailable", error: "Screen-lock service is unavailable." }));
+      }
       app.use(
         "/api/v1/question-paper-uploads",
         createQuestionPaperRouter({
