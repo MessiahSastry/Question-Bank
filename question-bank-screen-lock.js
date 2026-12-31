@@ -5,30 +5,9 @@
   "use strict";
   const API = "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/question-bank-screen-lock";
   const KEY = "sp-qb-screen-session-v1", MAX_AGE = 8 * 60 * 60 * 1000;
-  let pending = null, unlockedUid = null, currentUser = null, hiddenWhileUnlocked = false, overlay, title, text, action, exit, emailAction;
-  let emailFallback = null;
-  const EMAIL_KEY = "sp-qb-email-link-pending-v1";
+  let pending = null, unlockedUid = null, currentUser = null, hiddenWhileUnlocked = false, overlay, title, text, action, exit;
   const doc = root.document;
   if (!doc) return;
-  // Keep the one-time action code out of the address bar and referrers. It
-  // remains in this tab only while the school sign-in is restored, if needed.
-  try {
-    const u = new URL(root.location.href), code = u.searchParams.get("oobCode");
-    if (u.searchParams.get("mode") === "signIn" && code) {
-      root.sessionStorage.setItem(EMAIL_KEY, JSON.stringify({ code, exp: Date.now() + 20 * 60 * 1000 }));
-      for (const key of ["mode","oobCode","apiKey","continueUrl","lang","tenantId","qb_email_link"]) u.searchParams.delete(key);
-      root.history.replaceState(null, "", u.pathname + u.search + u.hash);
-    }
-  } catch {}
-  function pendingEmailCode() {
-    try {
-      const v = JSON.parse(root.sessionStorage.getItem(EMAIL_KEY) || "null");
-      if (v && v.exp > Date.now() && typeof v.code === "string") return v.code;
-      root.sessionStorage.removeItem(EMAIL_KEY);
-    } catch {}
-    return null;
-  }
-  function clearEmailCode() { try { root.sessionStorage.removeItem(EMAIL_KEY); } catch {} }
   // A bookmark, external link or reload is a new opening, even when the browser
   // reuses an existing tab's sessionStorage. Only internal navigation may reuse
   // this tab's verified receipt.
@@ -63,13 +42,11 @@
       <h2 id="sp-qb-lock-title">St. Patrick’s Question Bank</h2>
       <p id="sp-qb-lock-text" role="status" aria-live="polite">Checking your school sign-in…</p>
       <button type="button" id="sp-qb-action" hidden>Verify with screen lock</button>
-      <button type="button" class="secondary" id="sp-qb-email" hidden>Use school email link</button>
       <button type="button" class="secondary" id="sp-qb-exit">Sign out</button>
     </div>`;
     doc.body.append(overlay);
     title = overlay.querySelector("h2"); text = overlay.querySelector("p");
     action = overlay.querySelector("#sp-qb-action");
-    emailAction = overlay.querySelector("#sp-qb-email");
     exit = overlay.querySelector("#sp-qb-exit");
     exit.onclick = async () => {
       clear();
@@ -124,35 +101,13 @@
     return { id: c.id, rawId: b64(c.rawId), type: c.type, authenticatorAttachment: c.authenticatorAttachment,
       clientExtensionResults: c.getClientExtensionResults(), response };
   }
-  function message(msg) { text.textContent = msg; action.hidden = true; emailAction.hidden = true; }
-  function showEmail(user) {
-    if (!emailFallback?.allowed || emailFallback.uid !== user.uid || !emailAction) return;
-    emailAction.hidden = false; emailAction.disabled = false;
-    emailAction.textContent = emailFallback.verified ? "Use school email link" : "Verify school email first";
-    emailAction.onclick = async () => {
-      emailAction.disabled = true;
-      try {
-        const start = await request(user, { action: "email-link-start" });
-        const dest = new URL("combined-dashboard.html", root.location.href);
-        if (start.verifyFirst) {
-          await user.sendEmailVerification({ url: dest.href });
-          message("A verification email was requested. Open it to verify your school email, then return here.");
-        } else {
-          dest.searchParams.set("qb_email_link", "1");
-          await root.firebase.auth().sendSignInLinkToEmail(user.email, { url: dest.href, handleCodeInApp: true });
-          message("A one-time sign-in link was requested. Open it from your school email in this browser.");
-        }
-      } catch (e) {
-        message(e.message || "The email could not be requested. Try again later.");
-      } finally { if (overlay) showEmail(user); }
-    };
-  }
+  function message(msg) { text.textContent = msg; action.hidden = true; }
   function button(label, fn) { action.textContent = label; action.hidden = false; action.disabled = false; action.onclick = fn; }
   function finish(user, result) {
     save(user, result); release(user);
   }
   function retry(user, msg) {
-    message(msg); button("Try screen lock again", () => flow(user)); showEmail(user);
+    message(msg); button("Try screen lock again", () => flow(user));
   }
   async function getAssertion(user, start) {
     message("Waiting for your phone’s screen lock…");
@@ -192,9 +147,9 @@
           if (!c) throw Error("Cancelled");
           const result = await request(user, { action: "register-finish", nonce: start.nonce, response: serialize(c) });
           finish(user, result);
-        } catch { message("Setup was not completed. Please try again."); button("Set up screen lock", () => prepareSetup(user)); showEmail(user); }
+        } catch { message("Setup was not completed. Please try again."); button("Set up screen lock", () => prepareSetup(user)); }
       });
-    } catch (e) { message(e.message); button("Try again", () => prepareSetup(user)); showEmail(user); }
+    } catch (e) { message(e.message); button("Try again", () => prepareSetup(user)); }
   }
   async function flow(user) {
     message("Checking screen-lock access…");
@@ -202,35 +157,14 @@
       // Only the server can grant the school administrator's exception, after
       // verifying the Firebase school session. Never infer it from local data.
       const s = await request(user, { action: "status" });
-      emailFallback = { uid: user.uid, allowed: s.emailFallbackAllowed === true, verified: s.emailVerified === true };
-      if (s.screenLockExempt === true) { clearEmailCode(); release(user); return; }
+      if (s.screenLockExempt === true) { release(user); return; }
       if (s.freshLoginRequired) {
         message("Your school administrator reset this account’s Question Bank screen lock. Sign out, then sign in once to set it up again.");
         return;
       }
-      const emailCode = pendingEmailCode();
-      if (emailCode) {
-        clearEmailCode();
-        if (!emailFallback.allowed) {
-          message("This email link is not enabled for this school account. Sign in with the correct account.");
-          return;
-        }
-        if (!emailFallback.verified) {
-          message("Verify your school email first, then request a new sign-in link.");
-          showEmail(user); return;
-        }
-        try {
-          message("Verifying your one-time email link…");
-          const result = await request(user, { action: "email-link-finish", oobCode: emailCode });
-          finish(user, result); return;
-        } catch (e) {
-          message(e.message || "This email link could not be verified.");
-          showEmail(user); return;
-        }
-      }
       if (!root.isSecureContext || !root.PublicKeyCredential || !navigator.credentials?.get || !navigator.credentials?.create) {
         message("Screen lock is unavailable here. Open this page in Chrome or Safari on a device with a screen lock.");
-        button("Try again", () => flow(user)); showEmail(user); return;
+        button("Try again", () => flow(user)); return;
       }
       const old = receipt();
       if (old?.uid === user.uid && old.exp > Date.now()) {
