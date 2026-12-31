@@ -30,17 +30,6 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
   // A reset changes this account's version, invalidating previously issued
   // receipts and challenges even if a browser still has a copy.
   const resets = db.collection("campusQuestionBankScreenLockResetsV1");
-  // One explicitly selected exception, never an administrator role.
-  const directRef = db.collection("campusQuestionBankDirectAccessV1").doc("active");
-  const readDirect = snap => {
-    if (!snap.exists) return null;
-    const v = unpack(directRef.id, snap.data());
-    if (!v || typeof v.uid !== "string" || typeof v.email !== "string")
-      throw error(503, "storage_unavailable", "Direct access state could not be verified.");
-    return v;
-  };
-  const matchesDirect = (v, user) => !!v && v.uid === user.uid &&
-    v.email === String(user.email || "").toLowerCase();
   const resetRef = uid => resets.doc(hash(uid));
   const versionOf = (snap, uid) => {
     if (!snap.exists) return 0;
@@ -112,34 +101,11 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
     Promise.resolve().then(async () => {
       const user = req.schoolUser, uid = user.uid, origin = req.schoolOrigin, rpID = new URL(origin).hostname;
       const b = req.body || {}, action = b.action, id = recordId(uid, origin), ref = records.doc(id);
-      if (action === "admin-direct-access-enable" || action === "admin-direct-access-disable") {
-        if (!isInCharge(user) || !recentAdmin(user))
-          throw error(403, "recent_admin_required", "Verify your administrator sign-in first.");
-        const target = await resetTarget(b);
-        if (target.uid === uid || b.confirmUid !== target.uid ||
-            String(b.confirmEmail || "").toLowerCase() !== target.email)
-          throw error(400, "confirmation", "Confirm the exact school account first.");
-        await db.runTransaction(async tx => {
-          const current = readDirect(await tx.get(directRef));
-          if (current && current.uid !== target.uid)
-            throw error(409, "direct_in_use", "Another account already has direct access. Remove that exception first.");
-          if (action === "admin-direct-access-disable") {
-            if (current) tx.delete(directRef);
-          } else {
-            tx.set(directRef, pack(directRef.id, { uid: target.uid, email: target.email,
-              enabledBy: uid, enabledAt: Date.now() }));
-          }
-        });
-        return res.json({ enabled: action === "admin-direct-access-enable", email: target.email });
-      }
       if (action === "admin-reset-lookup" || action === "admin-reset-confirm") {
         if (!isInCharge(user)) throw error(403, "admin_required", "School administrator access is required.");
         const target = await resetTarget(b);
         if (target.uid === uid) throw error(400, "admin_account", "This account cannot be reset here.");
-        if (action === "admin-reset-lookup") {
-          const direct = readDirect(await directRef.get());
-          return res.json({ target, recentSignIn: recentAdmin(user), directAccessEnabled: matchesDirect(direct, target) });
-        }
+        if (action === "admin-reset-lookup") return res.json({ target, recentSignIn: recentAdmin(user) });
         if (!recentAdmin(user)) throw error(401, "recent_login_required", "Sign in again as administrator before confirming a reset.");
         if (b.confirmUid !== target.uid || String(b.confirmEmail || "").toLowerCase() !== target.email)
           throw error(400, "confirmation", "Confirm the exact school account first.");
@@ -164,12 +130,8 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
       if (record.uid !== uid || record.origin !== origin) throw error(503, "storage_unavailable", "Invalid screen-lock record.");
       // recentPassword is a compatibility flag for cached older clients. No
       // password reauthentication is requested for an already valid school session.
-      if (action === "status") {
-        const direct = readDirect(await directRef.get());
-        return res.json({ registered: record.credentials.length > 0, recentPassword: true,
-          screenLockExempt: isInCharge(user) || matchesDirect(direct, user),
-          isSchoolAdmin: isInCharge(user), freshLoginRequired });
-      }
+      if (action === "status") return res.json({ registered: record.credentials.length > 0, recentPassword: true,
+        screenLockExempt: isInCharge(user), freshLoginRequired });
       if (freshLoginRequired) throw error(401, "fresh_login_required", "Sign in again to set up a new Question Bank screen lock.");
       const registration = action === "register-start" || action === "register-finish";
       const authentication = action === "auth-start" || action === "auth-finish";
