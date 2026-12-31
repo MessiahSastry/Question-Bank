@@ -34,9 +34,10 @@ test("screen lock verifies school identity, user verification, origin, replay an
     mailBad: { uid: "teacher2", email: "other@stpatricksschool.com", email_verified: true, auth_time: Math.floor(Date.now()/1000) },
     outsider: { uid: "outsider", email: "x@example.org", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
   };
+  let emailVerified = true;
   const admin = { auth: () => ({
     async verifyIdToken(t) { if (!users[t]) throw Error(); return users[t]; },
-    async getUser(uid) { return { uid, email: Object.values(users).find(u => u.uid === uid).email, disabled: false, emailVerified: true }; },
+    async getUser(uid) { return { uid, email: Object.values(users).find(u => u.uid === uid).email, disabled: false, emailVerified }; },
     async getUserByEmail(email) {
       const u = Object.values(users).find(x => x.email === email);
       if (!u) throw Object.assign(Error("not found"), { code: "auth/user-not-found" });
@@ -45,13 +46,18 @@ test("screen lock verifies school identity, user verification, origin, replay an
   }) };
   const app = express(); app.use(express.json());
   let exchanges = 0;
-  const fetchImpl = async (_url, opts) => {
-    exchanges++;
+  const fetchImpl = async (url, opts) => {
+    assert(!url.includes("?key="));
+    assert.equal(opts.headers.Authorization,"Bearer test-access");
     const b=JSON.parse(opts.body);
+    if (b.email==="nonexistent-probe@example.invalid")
+      return {ok:false,status:400,json:async()=>({error:{message:"INVALID_OOB_CODE"}})};
+    exchanges++;
     assert.equal(b.email,"teacher@stpatricksschool.com");
     return { ok:true, json:async()=>({idToken:b.oobCode[0]==="a"?"mailGood":"mailBad",isNewUser:false}) };
   };
-  app.use("/lock", createRouter({ express, admin, db: fakeDB(), secret: "synthetic-test-secret", sealBox, firebaseApiKey:"test-key", fetchImpl }));
+  app.use("/lock", createRouter({ express, admin, db: fakeDB(), secret: "synthetic-test-secret", sealBox,
+    accessTokenProvider:async()=>({access_token:"test-access"}), fetchImpl }));
   const server = app.listen(0, "127.0.0.1");
   await new Promise(r => server.once("listening", r));
   const url = "http://127.0.0.1:" + server.address().port + "/lock";
@@ -115,10 +121,14 @@ test("screen lock verifies school identity, user verification, origin, replay an
     assert.equal((await call("admin-email-link-enable",confirm)).status,403);
     assert.equal((await call("admin-email-link-enable",confirm,"owner")).status,403);
     assert.equal((await call("admin-email-link-enable",{...confirm,confirmUid:"teacher2"},"adminFresh")).status,400);
-    assert.equal((await call("admin-email-link-enable",confirm,"adminFresh")).body.enabled,true);
+    const enabled=await call("admin-email-link-enable",confirm,"adminFresh"); assert.equal(enabled.body.enabled,true,JSON.stringify(enabled));
     assert.equal((await call("status")).body.emailFallbackAllowed,true);
     assert.equal((await call("status",{},"other")).body.emailFallbackAllowed,false);
     assert.equal((await call("email-link-start",{},"other")).status,403);
+    emailVerified=false;
+    assert.equal((await call("email-link-finish",{oobCode:"a".repeat(30)})).body.code,"verify_email_first");
+    assert.equal((await call("status")).body.emailVerified,false);
+    emailVerified=true;
     assert.equal((await call("email-link-start")).body.verifyFirst,false);
     assert.equal((await call("email-link-start")).status,429);
     assert.equal((await call("email-link-finish",{oobCode:"b".repeat(30)})).status,400);
