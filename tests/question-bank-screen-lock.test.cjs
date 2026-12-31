@@ -28,6 +28,7 @@ test("screen lock verifies school identity, user verification, origin, replay an
     fresh: { uid: "teacher1", email: "teacher@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
     old: { uid: "teacher1", email: "teacher@stpatricksschool.com", auth_time: 1, firebase: {sign_in_provider:"password"} },
     other: { uid: "teacher2", email: "other@stpatricksschool.com", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
+    owner: { uid: "owner", email: "messiah.sastry@stpatricksschool.com", auth_time: 1, firebase: {sign_in_provider:"password"} },
     outsider: { uid: "outsider", email: "x@example.org", auth_time: Math.floor(Date.now()/1000), firebase: {sign_in_provider:"password"} },
   };
   const admin = { auth: () => ({
@@ -46,6 +47,8 @@ test("screen lock verifies school identity, user verification, origin, replay an
   try {
     assert.equal((await call("status", {}, "bad")).status,401);
     assert.equal((await call("status", {}, "outsider")).status,403);
+    assert.equal((await call("status", {}, "owner")).body.screenLockExempt,true);
+    assert.equal((await call("status", {email:"messiah.sastry@stpatricksschool.com"}, "other")).body.screenLockExempt,false);
     assert.equal((await call("status", {}, "fresh", "https://evil.example")).status,403);
     // A valid, already signed-in school session can enroll its first screen lock
     // without asking for the school password again.
