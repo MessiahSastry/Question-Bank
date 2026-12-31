@@ -145,7 +145,10 @@ module.exports = function screenLockRouter({ express, admin, db, secret, sealBox
         const options = registration ? await W.generateRegistrationOptions({
           rpName: "St. Patrick’s Question Bank", rpID,
           userName: user.email, userDisplayName: user.email,
-          userID: Buffer.from(hash(uid + "\0" + origin), "hex"),
+          // A reset starts a new credential generation. Reusing the old user
+          // handle can cause the phone to offer or replace its stale passkey.
+          // Keep the handle stable within this generation and for untouched accounts.
+          userID: Buffer.from(hash(uid + "\0" + origin + (version ? "\0reset\0" + version : "")), "hex"),
           attestationType: "none", supportedAlgorithmIDs: [-7, -257],
           authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "preferred", userVerification: "required" },
           excludeCredentials: record.credentials.map(c => ({ id: c.id, transports: c.transports || ["internal"] })),

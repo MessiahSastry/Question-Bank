@@ -124,6 +124,15 @@ test("screen lock verifies school identity, user verification, origin, replay an
     users.renewed={...users.fresh,auth_time:Math.floor(Date.now()/1000)+2};
     assert.equal((await call("status",{},"renewed")).body.freshLoginRequired,false);
     assert.equal((await call("auth-finish",{nonce:stale.body.nonce,response:auth(stale.body.options.challenge,5,2)},"renewed")).status,404);
-    assert.equal((await call("register-start",{},"renewed")).status,200);
+    const replacement=await call("register-start",{},"renewed");
+    assert.equal(replacement.status,200);
+    assert.notEqual(replacement.body.options.user.id,start.body.options.user.id,
+      "a reset must not reuse the stale platform passkey user handle");
+    const replacementAgain=await call("register-start",{},"renewed");
+    assert.equal(replacementAgain.body.options.user.id,replacement.body.options.user.id,
+      "the handle stays stable until the next reset");
+    const otherStart=await call("register-start",{session:od.body.session},"other");
+    assert.equal(otherStart.status,200);
+    assert.notEqual(otherStart.body.options.user.id,replacement.body.options.user.id);
   } finally { await new Promise(r=>server.close(r)); }
 });
