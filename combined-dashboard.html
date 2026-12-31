@@ -182,7 +182,7 @@
     .logout-btn { background: #d9534f; color: white; }
     .close-btn { background: #6c757d; color: white; }
   </style>
-<script src="question-bank-screen-lock.js?v=20261231-owner-exemption"></script>
+<script src="question-bank-screen-lock.js?v=20261231-admin-reset"></script>
 </head>
 <body>
   <!-- Splash screen -->
@@ -226,12 +226,34 @@
       <label for="edit-name">Change Display Name:</label>
       <input type="text" id="edit-name" maxlength="32">
       <button id="save-name-btn">Save</button>
+      <button type="button" id="open-lock-reset" hidden style="display:none">Reset teacher screen lock</button>
       <hr style="border:0; height: 1px; background: #eee; margin: 15px 0;">
       <button id="logout-btn" class="logout-btn">Logout</button>
       <button id="close-settings-btn" class="close-btn">Close</button>
     </div>
   </div>
 
+  <dialog id="lock-reset-dialog" style="width:min(90vw,420px);box-sizing:border-box;border:1px solid #c5d5e6;border-radius:16px;padding:22px;color:#123456;font-family:Segoe UI,Arial,sans-serif">
+    <h2 style="margin-top:0">Reset teacher screen lock</h2>
+    <p>Find one school account by its exact email. This clears only its Question Bank screen-lock registration, not the phone’s PIN or other passkeys.</p>
+    <form id="lock-reset-lookup">
+      <label for="lock-reset-email">Teacher’s school email</label>
+      <input id="lock-reset-email" type="email" required autocomplete="off" placeholder="teacher@stpatricksschool.com" style="width:100%;box-sizing:border-box;padding:10px;margin:8px 0">
+      <button type="submit">Find account</button>
+    </form>
+    <div id="lock-reset-review" hidden>
+      <p id="lock-reset-target" style="font-weight:600;overflow-wrap:anywhere"></p>
+      <p>The teacher will need to sign in once and set up Question Bank screen lock again.</p>
+      <form id="lock-reset-reauth" hidden>
+        <label for="lock-reset-password">Your administrator school password</label>
+        <input id="lock-reset-password" type="password" autocomplete="current-password" style="width:100%;box-sizing:border-box;padding:10px;margin:8px 0">
+        <button type="submit">Verify administrator sign-in</button>
+      </form>
+      <button id="lock-reset-confirm" type="button">Confirm reset for this account</button>
+    </div>
+    <p id="lock-reset-status" role="status" aria-live="polite"></p>
+    <button id="lock-reset-close" type="button">Close</button>
+  </dialog>
   <!-- Firebase + Script -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -257,12 +279,90 @@
     const saveNameBtn = document.getElementById("save-name-btn");
     const logoutBtn = document.getElementById("logout-btn");
 
+    const resetOpen = document.getElementById("open-lock-reset");
+    const resetDialog = document.getElementById("lock-reset-dialog");
+    const resetEmail = document.getElementById("lock-reset-email");
+    const resetReview = document.getElementById("lock-reset-review");
+    const resetTarget = document.getElementById("lock-reset-target");
+    const resetStatus = document.getElementById("lock-reset-status");
+    const resetReauth = document.getElementById("lock-reset-reauth");
+    const resetPassword = document.getElementById("lock-reset-password");
+    const resetConfirm = document.getElementById("lock-reset-confirm");
+    const resetAPI = "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/question-bank-screen-lock";
+    let selectedReset = null;
+    async function lockRequest(body) {
+      const user = auth.currentUser;
+      if (!user) throw Error("Sign in with the school account first.");
+      const response = await fetch(resetAPI, { method: "POST", cache: "no-store", credentials: "omit",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + await user.getIdToken() },
+        body: JSON.stringify(body) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw Object.assign(Error(result.error || "Screen-lock service unavailable."), { code: result.code });
+      return result;
+    }
+    function clearReset() {
+      selectedReset = null; resetReview.hidden = true; resetReauth.hidden = true;
+      resetPassword.value = ""; resetStatus.textContent = ""; resetEmail.value = "";
+      resetConfirm.disabled = false;
+    }
+    resetOpen.onclick = () => { clearReset(); resetDialog.showModal(); resetEmail.focus(); };
+    document.getElementById("lock-reset-close").onclick = () => resetDialog.close();
+    resetDialog.addEventListener("close", clearReset);
+    resetEmail.addEventListener("input", () => {
+      selectedReset = null; resetReview.hidden = true; resetReauth.hidden = true; resetPassword.value = ""; resetStatus.textContent = "";
+    });
+    document.getElementById("lock-reset-lookup").onsubmit = async e => {
+      e.preventDefault();
+      selectedReset = null; resetReview.hidden = true; resetStatus.textContent = "Finding school account…";
+      const email = resetEmail.value.trim().toLowerCase();
+      try {
+        const result = await lockRequest({ action: "admin-reset-lookup", email });
+        if (email !== resetEmail.value.trim().toLowerCase() || !resetDialog.open) return;
+        selectedReset = result.target;
+        resetTarget.textContent = [result.target.name, result.target.email].filter(Boolean).join(" · ");
+        resetReview.hidden = false; resetReauth.hidden = result.recentSignIn;
+        resetConfirm.disabled = !result.recentSignIn;
+        resetStatus.textContent = result.recentSignIn ? "Check the email before confirming." : "Verify your administrator sign-in to continue.";
+      } catch (err) { resetStatus.textContent = err.message; }
+    };
+    resetReauth.onsubmit = async e => {
+      e.preventDefault();
+      if (!selectedReset || !resetPassword.value || !auth.currentUser) return;
+      const user = auth.currentUser, password = resetPassword.value;
+      resetPassword.value = ""; resetStatus.textContent = "Verifying administrator sign-in…";
+      try {
+        await user.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(user.email, password));
+        await user.getIdToken(true);
+        resetReauth.hidden = true; resetConfirm.disabled = false;
+        resetStatus.textContent = "Administrator verified. Check the teacher email and confirm.";
+      } catch { resetStatus.textContent = "Administrator sign-in could not be verified. Try again."; }
+    };
+    resetConfirm.onclick = async () => {
+      if (!selectedReset) return;
+      const target = selectedReset;
+      resetConfirm.disabled = true; resetStatus.textContent = "Resetting this account…";
+      try {
+        await lockRequest({ action: "admin-reset-confirm", email: target.email, confirmEmail: target.email, confirmUid: target.uid });
+        selectedReset = null; resetReview.hidden = true; resetReauth.hidden = true; resetPassword.value = "";
+        resetStatus.textContent = "Screen lock reset for " + target.email + ".";
+      } catch (err) {
+        if (err.code === "recent_login_required") { resetReauth.hidden = false; resetStatus.textContent = "Verify your administrator sign-in to continue."; }
+        else resetStatus.textContent = err.message;
+        resetConfirm.disabled = err.code === "recent_login_required";
+      }
+    };
     let currentUser = null;
 
     auth.onAuthStateChanged(async user => {
       if (!user) QBScreenLock.clear(); else if (!(await QBScreenLock.ensure(user))) return;
       if (user) {
         currentUser = user;
+        // Visibility is a convenience only. The service independently authorizes every reset.
+        lockRequest({ action: "status" }).then(s => {
+          if (auth.currentUser?.uid === user.uid && s.screenLockExempt === true) {
+            resetOpen.hidden = false; resetOpen.style.display = "";
+          }
+        }).catch(() => {});
         setTimeout(() => {
           splash.classList.add('hidden');
           dashboard.style.display = "flex";
