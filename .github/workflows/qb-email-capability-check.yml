@@ -10,36 +10,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Authenticate with existing school deployment identity
-        id: auth
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STPATRICKS_QUESTIONBANK }}
-          token_format: access_token
-          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
-      - name: Check email capabilities without printing credentials
-        env:
-          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+      - name: Check email settings without printing credentials
         run: |
-          python3 - <<'PY'
-          import json, os, urllib.request, urllib.error
-          req=urllib.request.Request(
-            "https://identitytoolkit.googleapis.com/admin/v2/projects/stpatricks-questionbank/config",
-            headers={"Authorization":"Bearer "+os.environ["ACCESS_TOKEN"]})
-          try:
-            with urllib.request.urlopen(req,timeout=25) as r: c=json.load(r)
-            email=(c.get("signIn") or {}).get("email") or {}
-            send=((c.get("notification") or {}).get("sendEmail") or {})
-            smtp=send.get("smtp") or {}
-            print("EMAIL_CONFIG_READ_OK")
-            print("email_enabled:",bool(email.get("enabled")))
-            print("password_required:",email.get("passwordRequired","not-returned"))
-            print("custom_smtp_method:",send.get("method")=="CUSTOM_SMTP")
-            print("smtp_host_configured:",bool(smtp.get("host")))
-            print("smtp_user_configured:",bool(smtp.get("username")))
-            print("smtp_password_returned:",bool(smtp.get("password")))
-            print("github_host_authorized:","messiahsastry.github.io" in (c.get("authorizedDomains") or []))
-          except urllib.error.HTTPError as e:
-            print("EMAIL_CONFIG_UNAVAILABLE_HTTP",e.code)
-          except Exception as e:
-            print("EMAIL_CONFIG_UNAVAILABLE",type(e).__name__)
-          PY
+          node - <<'NODE'
+          const fs=require("node:fs"),crypto=require("node:crypto");
+          const b64=x=>Buffer.from(JSON.stringify(x)).toString("base64url");
+          (async()=>{
+            const sa=JSON.parse(fs.readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,"utf8"));
+            const now=Math.floor(Date.now()/1000);
+            const unsigned=b64({alg:"RS256",typ:"JWT"})+"."+b64({iss:sa.client_email,scope:"https://www.googleapis.com/auth/cloud-platform",aud:"https://oauth2.googleapis.com/token",iat:now,exp:now+3600});
+            const assertion=unsigned+"."+crypto.sign("RSA-SHA256",Buffer.from(unsigned),sa.private_key).toString("base64url");
+            const t=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion})});
+            if(!t.ok){console.log("TOKEN_UNAVAILABLE",t.status);return}
+            const token=(await t.json()).access_token;
+            const r=await fetch("https://identitytoolkit.googleapis.com/admin/v2/projects/stpatricks-questionbank/config",{headers:{Authorization:"Bearer "+token}});
+            if(!r.ok){console.log("CONFIG_UNAVAILABLE",r.status);return}
+            const c=await r.json(),email=c.signIn?.email||{},send=c.notification?.sendEmail||{},smtp=send.smtp||{};
+            console.log("EMAIL_CONFIG_READ_OK");
+            console.log("email_enabled",Boolean(email.enabled),"password_required",email.passwordRequired);
+            console.log("custom_smtp_method",send.method==="CUSTOM_SMTP","smtp_host_configured",Boolean(smtp.host),"smtp_user_configured",Boolean(smtp.username));
+            console.log("github_host_authorized",(c.authorizedDomains||[]).includes("messiahsastry.github.io"));
+          })().catch(()=>console.log("CONFIG_CHECK_FAILED"));
+          NODE
