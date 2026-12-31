@@ -5,7 +5,7 @@
   "use strict";
   const API = "https://asia-south1-stpatricks-questionbank.cloudfunctions.net/descriptiveReviewApi/api/v1/question-bank-screen-lock";
   const KEY = "sp-qb-screen-session-v1", MAX_AGE = 8 * 60 * 60 * 1000;
-  let pending = null, unlockedUid = null, currentUser = null, hiddenWhileUnlocked = false, overlay, title, text, action, setup, exit, form, password;
+  let pending = null, unlockedUid = null, currentUser = null, hiddenWhileUnlocked = false, overlay, title, text, action, exit;
   const doc = root.document;
   if (!doc) return;
   // A bookmark, external link or reload is a new opening, even when the browser
@@ -27,10 +27,9 @@
     #sp-qb-lock .box { width:min(100%,420px);background:#fff;border:1px solid #cad9e8;
       border-radius:20px;box-shadow:0 12px 35px #12345625;padding:25px;box-sizing:border-box;text-align:center }
     #sp-qb-lock h2 { margin:0 0 8px;font-size:23px } #sp-qb-lock p { line-height:1.5 }
-    #sp-qb-lock button,#sp-qb-lock input { font:inherit;box-sizing:border-box;border-radius:10px;padding:11px 14px;margin:5px 0 }
+    #sp-qb-lock button { font:inherit;box-sizing:border-box;border-radius:10px;padding:11px 14px;margin:5px 0 }
     #sp-qb-lock button { cursor:pointer;border:1px solid #0f3d6b;background:#0f3d6b;color:#fff;width:100%;font-weight:650 }
     #sp-qb-lock button.secondary { background:white;color:#0f3d6b }
-    #sp-qb-lock input { width:100%;border:1px solid #9db3c7 }
     #sp-qb-lock [hidden] { display:none!important }
   `;
   doc.head.append(style);
@@ -42,20 +41,15 @@
     overlay.innerHTML = `<div class="box">
       <h2 id="sp-qb-lock-title">St. Patrick’s Question Bank</h2>
       <p id="sp-qb-lock-text" role="status" aria-live="polite">Checking your school sign-in…</p>
-      <form hidden><label for="sp-qb-password">School account password</label>
-        <input id="sp-qb-password" type="password" autocomplete="current-password" required>
-        <button type="submit">Confirm school sign-in</button></form>
       <button type="button" id="sp-qb-action" hidden>Verify with screen lock</button>
-      <button type="button" class="secondary" id="sp-qb-setup" hidden>Set up this device</button>
       <button type="button" class="secondary" id="sp-qb-exit">Sign out</button>
     </div>`;
     doc.body.append(overlay);
     title = overlay.querySelector("h2"); text = overlay.querySelector("p");
-    action = overlay.querySelector("#sp-qb-action"); setup = overlay.querySelector("#sp-qb-setup");
-    exit = overlay.querySelector("#sp-qb-exit"); form = overlay.querySelector("form");
-    password = overlay.querySelector("input");
+    action = overlay.querySelector("#sp-qb-action");
+    exit = overlay.querySelector("#sp-qb-exit");
     exit.onclick = async () => {
-      clear(); password.value = "";
+      clear();
       try { await root.firebase.auth().signOut(); } finally { root.location.replace("index.html"); }
     };
   }
@@ -107,21 +101,20 @@
     return { id: c.id, rawId: b64(c.rawId), type: c.type, authenticatorAttachment: c.authenticatorAttachment,
       clientExtensionResults: c.getClientExtensionResults(), response };
   }
-  function message(msg) { text.textContent = msg; action.hidden = true; setup.hidden = true; form.hidden = true; }
+  function message(msg) { text.textContent = msg; action.hidden = true; }
   function button(label, fn) { action.textContent = label; action.hidden = false; action.disabled = false; action.onclick = fn; }
   function finish(user, result) {
     save(user, result); release(user);
   }
   function retry(user, msg) {
     message(msg); button("Try screen lock again", () => flow(user));
-    setup.textContent = "Set up this device"; setup.hidden = false; setup.onclick = () => prepareSetup(user);
   }
   async function getAssertion(user, start) {
     message("Waiting for your phone’s screen lock…");
     let busy = false;
     const attempt = async () => {
       if (busy) return; busy = true;
-      action.hidden = true; setup.hidden = true;
+      action.hidden = true;
       try {
         // The cached challenge lets a retry invoke the native prompt directly
         // within the user's tap, even on browsers requiring a user gesture.
@@ -130,7 +123,7 @@
         const result = await request(user, { action: "auth-finish", nonce: start.nonce, response: serialize(c) });
         finish(user, result);
       } catch {
-        busy = false; retry(user, "Verification was not completed. Tap to try again or set up this device.");
+        busy = false; retry(user, "Screen-lock verification was not completed. Try again with your registered screen lock, or contact the school administrator if it is no longer available.");
       }
     };
     await attempt();
@@ -144,7 +137,7 @@
     message("Preparing screen-lock setup…");
     try {
       const status = await request(user, { action: "status" });
-      if (!status.recentPassword) return reauth(user);
+      if (status.registered) return flow(user);
       const start = await request(user, { action: "register-start" });
       message("Set up this device’s fingerprint, face unlock or screen-lock PIN for future openings.");
       button("Set up screen lock", async () => {
@@ -157,18 +150,6 @@
         } catch { message("Setup was not completed. Please try again."); button("Set up screen lock", () => prepareSetup(user)); }
       });
     } catch (e) { message(e.message); button("Try again", () => prepareSetup(user)); }
-  }
-  function reauth(user) {
-    message("Confirm your school password once before adding screen lock to this device.");
-    form.hidden = false; password.value = ""; password.focus();
-    form.onsubmit = async e => {
-      e.preventDefault(); const value = password.value; password.value = "";
-      try {
-        const credential = root.firebase.auth.EmailAuthProvider.credential(user.email, value);
-        await user.reauthenticateWithCredential(credential); await user.getIdToken(true);
-        await prepareSetup(user);
-      } catch { text.textContent = "School sign-in could not be confirmed. Try again."; form.hidden = false; }
-    };
   }
   async function flow(user) {
     message("Checking screen-lock access…");
